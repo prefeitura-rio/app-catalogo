@@ -3,9 +3,11 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prefeitura-rio/app-catalogo/internal/models"
@@ -513,31 +515,38 @@ func (r *CatalogItemRepository) GetLastSyncEvents(ctx context.Context) ([]*model
 	return statuses, rows.Err()
 }
 
-// GetSalesForceCursor retorna o cursor de sincronização do SalesForce.
+// GetSalesForceCursor retorna o cursor de sincronização do SalesForce, ou
+// (nil, nil) quando ainda não existe cursor para o objectType.
 func (r *CatalogItemRepository) GetSalesForceCursor(ctx context.Context, objectType string) (*models.SalesForceSyncCursor, error) {
 	row := r.db.QueryRow(ctx, `
-		SELECT id, object_type, last_sync_at, last_delta_token, updated_at
+		SELECT id, object_type, last_sync_at, last_delta_token, last_full_at, updated_at
 		FROM salesforce_sync_cursor
 		WHERE object_type = $1
 	`, objectType)
 
 	var cursor models.SalesForceSyncCursor
-	err := row.Scan(&cursor.ID, &cursor.ObjectType, &cursor.LastSyncAt, &cursor.LastDeltaToken, &cursor.UpdatedAt)
+	err := row.Scan(&cursor.ID, &cursor.ObjectType, &cursor.LastSyncAt, &cursor.LastDeltaToken, &cursor.LastFullAt, &cursor.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &cursor, nil
 }
 
-// UpsertSalesForceCursor salva ou atualiza o cursor de sincronização.
-func (r *CatalogItemRepository) UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string) error {
+// UpsertSalesForceCursor salva ou atualiza o cursor de sincronização. lastFullAt
+// só é gravado quando não é nil (full sync concluído); um delta passa nil e
+// preserva o last_full_at já registrado.
+func (r *CatalogItemRepository) UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string, lastFullAt *time.Time) error {
 	_, err := r.db.Exec(ctx, `
-		INSERT INTO salesforce_sync_cursor (object_type, last_sync_at, last_delta_token)
-		VALUES ($1, $2, $3)
+		INSERT INTO salesforce_sync_cursor (object_type, last_sync_at, last_delta_token, last_full_at)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (object_type) DO UPDATE SET
 			last_sync_at = EXCLUDED.last_sync_at,
 			last_delta_token = EXCLUDED.last_delta_token,
+			last_full_at = COALESCE(EXCLUDED.last_full_at, salesforce_sync_cursor.last_full_at),
 			updated_at = NOW()
-	`, objectType, lastSyncAt, deltaToken)
+	`, objectType, lastSyncAt, deltaToken, lastFullAt)
 	return err
 }
