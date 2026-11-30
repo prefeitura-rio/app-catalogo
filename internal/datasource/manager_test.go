@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -178,59 +179,315 @@ func TestManager_TriggerSync_DeltaKeepsSync(t *testing.T) {
 	}
 }
 
-// periodicFullStubSource combina FullSyncer com intervalo curto de full sync.
+// periodicFullStubSource simula uma fonte com full agendado e last_full_at
+// persistido: FullSync bem-sucedido grava o horário (como o SalesForceSyncService)
+// e LastFullSyncAt o devolve. events registra a ordem de Sync ("delta") e FullSync ("full").
 type periodicFullStubSource struct {
 	fullStubSource
-	fullInterval time.Duration
+	deltaInterval time.Duration
+	fullInterval  time.Duration
+
+	lastFullNano atomic.Int64 // 0 = nenhum full registrado
+	failFull     atomic.Bool
+	lastFullErr  atomic.Bool
+
+	mu     sync.Mutex
+	events []string
 }
 
+func (s *periodicFullStubSource) SyncInterval() time.Duration {
+	if s.deltaInterval > 0 {
+		return s.deltaInterval
+	}
+	return time.Hour
+}
 func (s *periodicFullStubSource) FullSyncInterval() time.Duration { return s.fullInterval }
 
+func (s *periodicFullStubSource) setLastFull(t time.Time) { s.lastFullNano.Store(t.UnixNano()) }
+
+func (s *periodicFullStubSource) LastFullSyncAt(_ context.Context) (time.Time, error) {
+	if s.lastFullErr.Load() {
+		return time.Time{}, errors.New("banco indisponível")
+	}
+	n := s.lastFullNano.Load()
+	if n == 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, n), nil
+}
+
+func (s *periodicFullStubSource) record(ev string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, ev)
+}
+
+func (s *periodicFullStubSource) snapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.events...)
+}
+
+func (s *periodicFullStubSource) Sync(ctx context.Context) error {
+	s.record("delta")
+	return s.fullStubSource.Sync(ctx)
+}
+
+func (s *periodicFullStubSource) FullSync(_ context.Context) error {
+	s.record("full")
+	s.fullCount.Add(1)
+	if s.failFull.Load() {
+		return errors.New("full falhou")
+	}
+	s.setLastFull(time.Now())
+	return nil
+}
+
+// retryStubSource acrescenta FullSyncRetrier ao periodicFullStubSource.
+type retryStubSource struct {
+	*periodicFullStubSource
+	retryEvery time.Duration
+}
+
+func (s *retryStubSource) FullSyncRetryInterval() time.Duration { return s.retryEvery }
+
+func count(events []string, ev string) int {
+	n := 0
+	for _, e := range events {
+		if e == ev {
+			n++
+		}
+	}
+	return n
+}
+
+// runFor roda o Manager até d e devolve quando todas as goroutines terminam.
+func runFor(m *Manager, d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	m.Start(ctx)
+}
+
+func newPeriodicFullStub(delta, full time.Duration) *periodicFullStubSource {
+	return &periodicFullStubSource{
+		fullStubSource: fullStubSource{stubSource: stubSource{name: "salesforce"}},
+		deltaInterval:  delta,
+		fullInterval:   full,
+	}
+}
+
+// Sem full registrado: o startup roda full (no lugar do delta) e, passado o
+// intervalo desde o last_full_at, o ciclo periódico roda outro; entre os dois o
+// delta segue rodando.
 func TestManager_Start_PeriodicFullSync(t *testing.T) {
 	m := NewManager()
-	src := &periodicFullStubSource{
-		fullStubSource: fullStubSource{stubSource: stubSource{name: "salesforce"}},
-		fullInterval:   40 * time.Millisecond,
-	}
+	src := newPeriodicFullStub(20*time.Millisecond, 70*time.Millisecond)
 	m.Register(src)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go m.Start(ctx)
+	done := make(chan struct{})
+	go func() { m.Start(ctx); close(done) }()
 
-	waitCalled(&src.callCount) // sync inicial (delta)
 	deadline := time.Now().Add(2 * time.Second)
-	for src.fullCount.Load() == 0 && time.Now().Before(deadline) {
+	for src.fullCount.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
+	<-done
 
-	if src.fullCount.Load() < 1 {
-		t.Fatalf("esperava ao menos 1 FullSync periódico, got %d", src.fullCount.Load())
+	ev := src.snapshot()
+	if ev[0] != "full" {
+		t.Fatalf("o startup deveria rodar full no lugar do delta, eventos=%v", ev)
 	}
-	if src.callCount.Load() < 1 {
-		t.Fatalf("esperava sync inicial delta, got %d", src.callCount.Load())
+	if count(ev, "full") < 2 {
+		t.Fatalf("esperava FullSync periódico depois do inicial, eventos=%v", ev)
+	}
+	if ev[1] != "delta" {
+		t.Fatalf("o delta deveria rodar entre os fulls (full ainda não vencido), eventos=%v", ev)
 	}
 }
 
-func TestManager_Start_FullSyncIntervalZeroSkipsTicker(t *testing.T) {
+// Full recente (dentro do intervalo): o startup roda só o delta e nenhum tick
+// antecipa o full. O intervalo é longo, mas o teste não espera por ele: o que
+// decide é o last_full_at persistido.
+func TestManager_Start_RecentFullSkipsFullAtStartup(t *testing.T) {
 	m := NewManager()
-	src := &periodicFullStubSource{
-		fullStubSource: fullStubSource{stubSource: stubSource{name: "salesforce"}},
-		fullInterval:   0,
-	}
+	src := newPeriodicFullStub(10*time.Millisecond, 24*time.Hour)
+	src.setLastFull(time.Now().Add(-time.Hour))
 	m.Register(src)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	m.Start(ctx)
+	runFor(m, 120*time.Millisecond)
 
-	if src.fullCount.Load() != 0 {
-		t.Fatalf("full interval 0 não deveria disparar FullSync, got %d", src.fullCount.Load())
+	ev := src.snapshot()
+	if count(ev, "full") != 0 {
+		t.Fatalf("full dentro do intervalo não deveria rodar, eventos=%v", ev)
 	}
-	if src.callCount.Load() != 1 {
-		t.Fatalf("sync inicial delta esperada 1, got %d", src.callCount.Load())
+	if len(ev) < 2 || ev[0] != "delta" {
+		t.Fatalf("esperava delta inicial e periódicos, eventos=%v", ev)
 	}
+}
+
+// Full vencido há mais que o intervalo: um único full no startup (sem delta
+// inicial) e depois só deltas, porque o full gravou o novo last_full_at.
+func TestManager_Start_StaleFullRunsOnceAtStartup(t *testing.T) {
+	m := NewManager()
+	src := newPeriodicFullStub(10*time.Millisecond, 24*time.Hour)
+	src.setLastFull(time.Now().Add(-25 * time.Hour))
+	m.Register(src)
+
+	runFor(m, 120*time.Millisecond)
+
+	ev := src.snapshot()
+	if ev[0] != "full" || count(ev, "full") != 1 {
+		t.Fatalf("esperava exatamente 1 full, no startup, eventos=%v", ev)
+	}
+	if count(ev, "delta") < 1 {
+		t.Fatalf("esperava deltas depois do full inicial, eventos=%v", ev)
+	}
+}
+
+// Full que falha não é repetido a cada tick: o delta segue rodando e o full só
+// volta depois da espera (DefaultFullSyncRetryInterval, limitada ao intervalo).
+func TestManager_Start_FailedFullIsNotRetriedEveryTick(t *testing.T) {
+	m := NewManager(WithRetryPolicy(RetryPolicy{MaxAttempts: 1}))
+	src := newPeriodicFullStub(10*time.Millisecond, 24*time.Hour)
+	src.failFull.Store(true)
+	m.Register(src)
+
+	runFor(m, 120*time.Millisecond)
+
+	ev := src.snapshot()
+	if count(ev, "full") != 1 {
+		t.Fatalf("esperava 1 tentativa de full (a espera de nova tentativa segura as demais), eventos=%v", ev)
+	}
+	if count(ev, "delta") < 1 {
+		t.Fatalf("o delta deveria seguir rodando com o full em falha, eventos=%v", ev)
+	}
+}
+
+// Falha ao ler o last_full_at não dispara full: roda o delta e tenta de novo no tick seguinte.
+func TestManager_Start_LastFullReadErrorFallsBackToDelta(t *testing.T) {
+	m := NewManager()
+	src := newPeriodicFullStub(10*time.Millisecond, 24*time.Hour)
+	src.lastFullErr.Store(true)
+	m.Register(src)
+
+	runFor(m, 80*time.Millisecond)
+
+	ev := src.snapshot()
+	if count(ev, "full") != 0 || count(ev, "delta") < 1 {
+		t.Fatalf("esperava só delta, eventos=%v", ev)
+	}
+}
+
+func TestManager_Start_FullSyncIntervalZeroSkipsFull(t *testing.T) {
+	m := NewManager()
+	src := newPeriodicFullStub(20*time.Millisecond, 0)
+	m.Register(src)
+
+	runFor(m, 80*time.Millisecond)
+
+	ev := src.snapshot()
+	if count(ev, "full") != 0 {
+		t.Fatalf("full interval 0 não deveria disparar FullSync, eventos=%v", ev)
+	}
+	if count(ev, "delta") < 1 {
+		t.Fatalf("sync inicial delta esperada ≥1, eventos=%v", ev)
+	}
+}
+
+// fullSchedule recebe o relógio como argumento: o prazo é testado sem esperar.
+func TestFullSchedule_DueAndFinish(t *testing.T) {
+	ctx := context.Background()
+	base := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	const every = 24 * time.Hour
+
+	t.Run("sem histórico é devido", func(t *testing.T) {
+		src := newPeriodicFullStub(time.Minute, every)
+		f := newFullSchedule(src)
+		if due, last := f.due(ctx, base); !due || !last.IsZero() {
+			t.Fatalf("due=%v last=%v", due, last)
+		}
+	})
+
+	t.Run("prazo é last_full_at + intervalo", func(t *testing.T) {
+		src := newPeriodicFullStub(time.Minute, every)
+		src.setLastFull(base)
+		f := newFullSchedule(src)
+		for _, c := range []struct {
+			at   time.Duration
+			want bool
+		}{{every - time.Nanosecond, false}, {every, true}, {every + time.Hour, true}} {
+			if due, _ := f.due(ctx, base.Add(c.at)); due != c.want {
+				t.Errorf("due em +%v = %v; esperado %v", c.at, due, c.want)
+			}
+		}
+	})
+
+	t.Run("falha segura por min(1h, intervalo)", func(t *testing.T) {
+		src := newPeriodicFullStub(time.Minute, every)
+		f := newFullSchedule(src)
+		f.finish(errors.New("falhou"), base)
+		if due, _ := f.due(ctx, base.Add(DefaultFullSyncRetryInterval-time.Second)); due {
+			t.Error("não deveria ser devido durante a espera")
+		}
+		if due, _ := f.due(ctx, base.Add(DefaultFullSyncRetryInterval)); !due {
+			t.Error("deveria ser devido depois da espera (last_full_at não avançou)")
+		}
+
+		short := newFullSchedule(newPeriodicFullStub(time.Minute, 12*time.Minute))
+		short.finish(errors.New("falhou"), base)
+		if !short.holdUntil.Equal(base.Add(12 * time.Minute)) {
+			t.Errorf("holdUntil = %v; esperado limitado ao intervalo (12m)", short.holdUntil.Sub(base))
+		}
+	})
+
+	t.Run("espera de retry configurável pela fonte", func(t *testing.T) {
+		src := &retryStubSource{periodicFullStubSource: newPeriodicFullStub(time.Minute, every)}
+		cases := []struct {
+			name string
+			cfg  time.Duration
+			want time.Duration
+		}{
+			{"configurada", 10 * time.Minute, 10 * time.Minute},
+			{"zero usa o padrão", 0, DefaultFullSyncRetryInterval},
+			{"negativa usa o padrão", -time.Second, DefaultFullSyncRetryInterval},
+			{"maior que o intervalo é limitada a ele", 48 * time.Hour, every},
+		}
+		for _, c := range cases {
+			src.retryEvery = c.cfg
+			f := newFullSchedule(src)
+			f.finish(errors.New("falhou"), base)
+			if got := f.holdUntil.Sub(base); got != c.want {
+				t.Errorf("%s: espera = %v; esperado %v", c.name, got, c.want)
+			}
+		}
+		// Fonte sem FullSyncRetrier usa o padrão.
+		f := newFullSchedule(newPeriodicFullStub(time.Minute, every))
+		f.finish(errors.New("falhou"), base)
+		if got := f.holdUntil.Sub(base); got != DefaultFullSyncRetryInterval {
+			t.Errorf("sem FullSyncRetrier: espera = %v; esperado %v", got, DefaultFullSyncRetryInterval)
+		}
+	})
+
+	t.Run("sucesso segura por um intervalo mesmo se o last_full_at não persistiu", func(t *testing.T) {
+		src := newPeriodicFullStub(time.Minute, every) // sem histórico: o banco diria "devido"
+		f := newFullSchedule(src)
+		f.finish(nil, base)
+		if due, _ := f.due(ctx, base.Add(every-time.Second)); due {
+			t.Error("não deveria repetir o full dentro do intervalo")
+		}
+	})
+
+	t.Run("fonte sem full agendado", func(t *testing.T) {
+		if newFullSchedule(&stubSource{name: "x"}) != nil {
+			t.Error("fonte sem PeriodicFullSyncer deveria dar nil")
+		}
+		if newFullSchedule(newPeriodicFullStub(time.Minute, 0)) != nil {
+			t.Error("intervalo 0 deveria dar nil")
+		}
+	})
 }
 
 func TestManager_Start_InitialSync(t *testing.T) {

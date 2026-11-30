@@ -38,7 +38,7 @@ k8s/
 
 | Fonte | Entidades | Estratégia |
 |-------|-----------|-----------|
-| SalesForce | Carta de Serviços | Delta 15min + full periódico (`SALESFORCE_FULL_SYNC_INTERVAL`, padrão 24h) + webhooks HMAC |
+| SalesForce | Carta de Serviços | Delta 15min + full periódico (`SALESFORCE_FULL_SYNC_INTERVAL` após o último full, persistido em `salesforce_sync_cursor.last_full_at`; padrão 24h; startup roda full só se vencido) + webhooks HMAC |
 | app-go-api | Cursos, Vagas, MEI | Polling HTTP 30min |
 | app-rmi | Perfil do cidadão | Demand-driven + background refresh |
 

@@ -31,8 +31,10 @@ const (
 	// O DeltaSync só reprocessa serviços com lastModified/lastPublished novo; quando
 	// o mapeamento passa a extrair um campo novo, os itens já sincronizados só o
 	// recebem num FullSync. Suba esta versão nessa hora: o próximo DeltaSync (o
-	// inicial do worker, logo depois do deploy) encontra a versão antiga no cursor
-	// e executa um FullSync, uma única vez.
+	// inicial do worker, logo depois do deploy, ou o do tick seguinte) encontra a
+	// versão antiga no cursor e executa um FullSync, uma única vez. Se o full
+	// agendado já estiver vencido no startup, o worker roda o FullSync direto e
+	// o efeito é o mesmo.
 	//
 	// Histórico: "" (antes do versionamento); "2" (responsibleOrgUnitSiciCode → sici_code).
 	cartaSyncVersion = "2"
@@ -53,7 +55,7 @@ type cartaSyncRepository interface {
 	RecordSyncEvent(ctx context.Context, event *models.SyncEvent) (int64, error)
 	UpdateSyncEvent(ctx context.Context, id int64, status models.SyncEventStatus, processed, failed int, errMsg string, durationMs int) error
 	GetSalesForceCursor(ctx context.Context, objectType string) (*models.SalesForceSyncCursor, error)
-	UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string) error
+	UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string, lastFullAt *time.Time) error
 	Upsert(ctx context.Context, item *models.CatalogItem) error
 	UpsertBatch(ctx context.Context, items []*models.CatalogItem) (int, error)
 	SoftDelete(ctx context.Context, source models.ItemSource, externalID string) error
@@ -122,6 +124,20 @@ func newSalesForceSyncService(
 
 func (s *SalesForceSyncService) FullSync(ctx context.Context) error {
 	return s.runSync(ctx, time.Time{}, models.SyncTypeFullSync)
+}
+
+// LastFullSyncAt devolve o horário do último full sync bem-sucedido da Carta
+// (qualquer origem: agendado, manual ou o full que o DeltaSync dispara sozinho).
+// O zero time significa que nenhum full foi registrado.
+func (s *SalesForceSyncService) LastFullSyncAt(ctx context.Context) (time.Time, error) {
+	cursor, err := s.repo.GetSalesForceCursor(ctx, cartaServicosCursorObjectType)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if cursor == nil || cursor.LastFullAt == nil {
+		return time.Time{}, nil
+	}
+	return *cursor.LastFullAt, nil
 }
 
 func (s *SalesForceSyncService) DeltaSync(ctx context.Context) error {
@@ -301,7 +317,14 @@ func (s *SalesForceSyncService) runSync(ctx context.Context, since time.Time, ev
 	}
 
 	if finalStatus == models.SyncStatusCompleted {
-		_ = s.repo.UpsertSalesForceCursor(ctx, cartaServicosCursorObjectType, time.Now().UTC(), cartaSyncVersion)
+		now := time.Now().UTC()
+		var lastFullAt *time.Time
+		if isFull {
+			lastFullAt = &now
+		}
+		if err := s.repo.UpsertSalesForceCursor(ctx, cartaServicosCursorObjectType, now, cartaSyncVersion, lastFullAt); err != nil {
+			log.Warn().Err(err).Bool("full", isFull).Msg("salesforce: falha ao gravar o cursor da sync")
+		}
 		if s.hierarchy != nil {
 			if err := s.hierarchy.RefreshHierarchyCounts(ctx); err != nil {
 				log.Warn().Err(err).Msg("salesforce: falha ao recalcular contagens da hierarquia")

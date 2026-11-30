@@ -245,7 +245,10 @@ type SalesForceSettings struct {
 	SyncInterval   time.Duration
 	// FullSyncInterval é o ciclo do full sync agendado no worker (0 desliga).
 	FullSyncInterval time.Duration
-	SyncEnabled      bool
+	// FullSyncRetryInterval é a espera antes de tentar de novo um full agendado
+	// que falhou (limitada a FullSyncInterval); valor <= 0 usa o padrão de 1h.
+	FullSyncRetryInterval time.Duration
+	SyncEnabled           bool
 	// DetailConcurrency limita fetches paralelos de GET /services/{slug}.
 	DetailConcurrency int
 }
@@ -424,13 +427,14 @@ func Load() (*AppConfig, error) {
 			SyncEnabled:  getBool(v, "APP_GO_API_SYNC_ENABLED", true),
 		},
 		SalesForce: SalesForceSettings{
-			InstanceURL:       getEnv(v, "SALESFORCE_INSTANCE_URL", ""),
-			BaseServiceURL:    getEnv(v, "SALESFORCE_BASE_SERVICE_URL", "https://prefeitura.rio"),
-			WebhookSecret:     getEnv(v, "SALESFORCE_WEBHOOK_SECRET", ""),
-			SyncInterval:      getDuration(v, "SALESFORCE_SYNC_INTERVAL", 15*time.Minute),
-			FullSyncInterval:  getDuration(v, "SALESFORCE_FULL_SYNC_INTERVAL", 24*time.Hour),
-			SyncEnabled:       getBool(v, "SALESFORCE_SYNC_ENABLED", true),
-			DetailConcurrency: getInt(v, "SALESFORCE_DETAIL_CONCURRENCY", 8),
+			InstanceURL:           getEnv(v, "SALESFORCE_INSTANCE_URL", ""),
+			BaseServiceURL:        getEnv(v, "SALESFORCE_BASE_SERVICE_URL", "https://prefeitura.rio"),
+			WebhookSecret:         getEnv(v, "SALESFORCE_WEBHOOK_SECRET", ""),
+			SyncInterval:          getDuration(v, "SALESFORCE_SYNC_INTERVAL", 15*time.Minute),
+			FullSyncInterval:      getDuration(v, "SALESFORCE_FULL_SYNC_INTERVAL", 24*time.Hour),
+			FullSyncRetryInterval: getDuration(v, "SALESFORCE_FULL_SYNC_RETRY_INTERVAL", time.Hour),
+			SyncEnabled:           getBool(v, "SALESFORCE_SYNC_ENABLED", true),
+			DetailConcurrency:     getInt(v, "SALESFORCE_DETAIL_CONCURRENCY", 8),
 		},
 		CitizenSync: CitizenSyncSettings{
 			StaleThreshold: getDuration(v, "CITIZEN_PROFILE_STALE_THRESHOLD", 1*time.Hour),

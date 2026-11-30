@@ -142,15 +142,18 @@ func (r *stubSyncRepo) GetSalesForceCursor(ctx context.Context, objectType strin
 		return nil, r.cursorErr
 	}
 	if r.cursor == nil {
-		return nil, errors.New("no rows")
+		return nil, nil
 	}
 	return r.cursor, nil
 }
 
-func (r *stubSyncRepo) UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string) error {
+func (r *stubSyncRepo) UpsertSalesForceCursor(ctx context.Context, objectType string, lastSyncAt time.Time, deltaToken string, lastFullAt *time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.cursor = &models.SalesForceSyncCursor{ObjectType: objectType, LastSyncAt: &lastSyncAt, LastDeltaToken: deltaToken}
+	if lastFullAt == nil && r.cursor != nil {
+		lastFullAt = r.cursor.LastFullAt // como o COALESCE do repositório
+	}
+	r.cursor = &models.SalesForceSyncCursor{ObjectType: objectType, LastSyncAt: &lastSyncAt, LastDeltaToken: deltaToken, LastFullAt: lastFullAt}
 	return nil
 }
 
@@ -687,6 +690,76 @@ func TestDeltaSync_FetchesOnlyChanged(t *testing.T) {
 	}
 	if !kept["old-svc"] || !kept["new-svc"] {
 		t.Fatalf("expected keep old-svc+new-svc, got %v", repo.orphanKept)
+	}
+}
+
+func newLastFullTestClient() *stubCartaClient {
+	return &stubCartaClient{
+		themes:    []clients.CartaTheme{{Slug: "tributos", Name: "T"}},
+		subthemes: map[string][]clients.CartaSubtheme{"tributos": {{Slug: "iptu", Name: "I"}}},
+		services:  map[string][]clients.CartaServiceListItem{"iptu": {sampleListItem("svc", "2026-01-01T00:00:00.000Z")}},
+		details:   map[string]*clients.CartaServiceDetail{"svc": sampleDetail("svc", "S")},
+	}
+}
+
+func TestLastFullSyncAt_RecordedByFullSyncAndKeptByDelta(t *testing.T) {
+	repo := &stubSyncRepo{}
+	svc := newTestSync(newLastFullTestClient(), repo)
+
+	if got, err := svc.LastFullSyncAt(context.Background()); err != nil || !got.IsZero() {
+		t.Fatalf("sem cursor: got %v, %v; esperado zero time", got, err)
+	}
+
+	before := time.Now().UTC().Add(-time.Second)
+	if err := svc.FullSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	full, err := svc.LastFullSyncAt(context.Background())
+	if err != nil || full.Before(before) {
+		t.Fatalf("FullSync deveria gravar last_full_at: got %v, %v", full, err)
+	}
+
+	if err := svc.DeltaSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	afterDelta, _ := svc.LastFullSyncAt(context.Background())
+	if !afterDelta.Equal(full) {
+		t.Fatalf("delta não pode mexer em last_full_at: %v -> %v", full, afterDelta)
+	}
+}
+
+func TestLastFullSyncAt_DeltaFallbackToFullRecordsIt(t *testing.T) {
+	since := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	repo := &stubSyncRepo{cursor: &models.SalesForceSyncCursor{LastSyncAt: &since, LastDeltaToken: ""}} // versão antiga
+	svc := newTestSync(newLastFullTestClient(), repo)
+
+	if err := svc.DeltaSync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.LastFullSyncAt(context.Background()); got.IsZero() {
+		t.Fatal("o full disparado pelo DeltaSync (versão nova) deveria gravar last_full_at")
+	}
+}
+
+func TestLastFullSyncAt_FailedFullDoesNotRecord(t *testing.T) {
+	client := newLastFullTestClient()
+	client.details = map[string]*clients.CartaServiceDetail{} // detalhe falha
+	repo := &stubSyncRepo{}
+	svc := newTestSync(client, repo)
+
+	if err := svc.FullSync(context.Background()); err == nil {
+		t.Fatal("esperava erro do full")
+	}
+	if got, _ := svc.LastFullSyncAt(context.Background()); !got.IsZero() {
+		t.Fatalf("full com falha não deveria gravar last_full_at, got %v", got)
+	}
+}
+
+func TestLastFullSyncAt_PropagatesRepoError(t *testing.T) {
+	repo := &stubSyncRepo{cursorErr: errors.New("banco fora")}
+	svc := newTestSync(newLastFullTestClient(), repo)
+	if _, err := svc.LastFullSyncAt(context.Background()); err == nil {
+		t.Fatal("esperava erro do repositório")
 	}
 }
 

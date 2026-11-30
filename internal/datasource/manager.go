@@ -228,24 +228,25 @@ func (m *Manager) runSource(ctx context.Context, s DataSource) {
 	observability.SyncIntervalSeconds.WithLabelValues(s.Name()).Set(s.SyncInterval().Seconds())
 	observability.SyncScheduleStartTimestamp.WithLabelValues(s.Name()).SetToCurrentTime()
 
-	// Sync inicial na startup
-	if err := m.scheduledSync(ctx, s, triggerInitial); err != nil {
-		log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro na sync inicial")
-	}
-
 	ticker := time.NewTicker(s.SyncInterval())
 	defer ticker.Stop()
 
-	var fullC <-chan time.Time
-	if pfs, ok := s.(PeriodicFullSyncer); ok {
-		if iv := pfs.FullSyncInterval(); iv > 0 {
-			fullTicker := time.NewTicker(iv)
-			defer fullTicker.Stop()
-			fullC = fullTicker.C
-			log.Info().
-				Str("source", s.Name()).
-				Dur("full_interval", iv).
-				Msg("datasource: full sync periódico ativado")
+	// Full agendado: um único ticker (o do delta). A cada tick, fullSchedule
+	// consulta o last_full_at persistido e o prazo é last_full_at + intervalo
+	// (nil quando a fonte não tem full agendado).
+	full := newFullSchedule(s)
+	if full != nil {
+		log.Info().
+			Str("source", s.Name()).
+			Dur("full_interval", full.every).
+			Msg("datasource: full sync periódico ativado")
+	}
+
+	// Sync inicial: full só se o prazo já venceu (ou nunca houve full); senão o
+	// delta de sempre. Assim restarts e deploys não refazem o full à toa.
+	if !m.runDueFullSync(ctx, s, full, triggerInitial) {
+		if err := m.scheduledSync(ctx, s, triggerInitial); err != nil {
+			log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro na sync inicial")
 		}
 	}
 
@@ -255,15 +256,49 @@ func (m *Manager) runSource(ctx context.Context, s DataSource) {
 			log.Info().Str("source", s.Name()).Msg("datasource: encerrado")
 			return
 		case <-ticker.C:
+			if m.runDueFullSync(ctx, s, full, triggerPeriodicFull) {
+				continue
+			}
 			if err := m.scheduledSync(ctx, s, triggerPeriodic); err != nil {
 				log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no sync periódico")
 			}
-		case <-fullC:
-			if err := m.scheduledFullSync(ctx, s, triggerPeriodicFull); err != nil {
-				log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no full sync periódico")
-			}
 		}
 	}
+}
+
+// runDueFullSync roda o full agendado se ele está devido e devolve true quando
+// rodou (com sucesso ou não); false significa que o chamador deve rodar o delta.
+// No startup (triggerInitial) o full substitui o delta inicial.
+func (m *Manager) runDueFullSync(ctx context.Context, s DataSource, full *fullSchedule, trigger string) bool {
+	if full == nil {
+		return false
+	}
+	due, last := full.due(ctx, time.Now())
+	if !due {
+		if trigger == triggerInitial {
+			log.Info().
+				Str("source", s.Name()).
+				Time("last_full_at", last).
+				Dur("full_interval", full.every).
+				Msg("datasource: full sync inicial dispensado, o último full ainda está dentro do intervalo")
+		}
+		return false
+	}
+	msg := "datasource: disparando full sync periódico"
+	if trigger == triggerInitial {
+		msg = "datasource: disparando full sync inicial"
+	}
+	log.Info().
+		Str("source", s.Name()).
+		Time("last_full_at", last).
+		Dur("full_interval", full.every).
+		Msg(msg)
+	err := m.scheduledFullSync(ctx, s, trigger)
+	if err != nil {
+		log.Error().Err(err).Str("source", s.Name()).Str("trigger", trigger).Msg("datasource: erro no full sync agendado")
+	}
+	full.finish(err, time.Now())
+	return true
 }
 
 // scheduledSync é a sync agendada (inicial ou periódica) de runSource. Sync e

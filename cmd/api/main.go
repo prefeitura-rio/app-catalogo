@@ -188,6 +188,7 @@ func main() {
 			sfSyncSvc,
 			cfg.SalesForce.SyncInterval,
 			cfg.SalesForce.FullSyncInterval,
+			cfg.SalesForce.FullSyncRetryInterval,
 		))
 	}
 	if cfg.AppGoAPI.BaseURL != "" && cfg.AppGoAPI.SyncEnabled {

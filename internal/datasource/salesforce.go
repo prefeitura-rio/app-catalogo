@@ -10,20 +10,23 @@ import (
 
 // SalesForceDataSource adapta o SalesForceSyncService (Carta CloudHub) para DataSource.
 type SalesForceDataSource struct {
-	syncSvc          *services.SalesForceSyncService
-	syncInterval     time.Duration
-	fullSyncInterval time.Duration
+	syncSvc           *services.SalesForceSyncService
+	syncInterval      time.Duration
+	fullSyncInterval  time.Duration
+	fullRetryInterval time.Duration
 }
 
 func NewSalesForceDataSource(
 	syncSvc *services.SalesForceSyncService,
 	syncInterval time.Duration,
 	fullSyncInterval time.Duration,
+	fullRetryInterval time.Duration,
 ) *SalesForceDataSource {
 	return &SalesForceDataSource{
-		syncSvc:          syncSvc,
-		syncInterval:     syncInterval,
-		fullSyncInterval: fullSyncInterval,
+		syncSvc:           syncSvc,
+		syncInterval:      syncInterval,
+		fullSyncInterval:  fullSyncInterval,
+		fullRetryInterval: fullRetryInterval,
 	}
 }
 
@@ -33,6 +36,15 @@ func (s *SalesForceDataSource) SyncInterval() time.Duration { return s.syncInter
 
 // FullSyncInterval define o ciclo do full sync agendado (SALESFORCE_FULL_SYNC_INTERVAL).
 func (s *SalesForceDataSource) FullSyncInterval() time.Duration { return s.fullSyncInterval }
+
+// FullSyncRetryInterval é a espera após um full agendado falhar
+// (SALESFORCE_FULL_SYNC_RETRY_INTERVAL).
+func (s *SalesForceDataSource) FullSyncRetryInterval() time.Duration { return s.fullRetryInterval }
+
+// LastFullSyncAt lê do cursor persistido o último full sync bem-sucedido da Carta.
+func (s *SalesForceDataSource) LastFullSyncAt(ctx context.Context) (time.Time, error) {
+	return s.syncSvc.LastFullSyncAt(ctx)
+}
 
 func (s *SalesForceDataSource) Sync(ctx context.Context) error {
 	return s.syncSvc.DeltaSync(ctx)

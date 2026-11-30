@@ -37,7 +37,9 @@ type SalesForceSyncCursor struct {
 	ObjectType     string     `json:"object_type"`
 	LastSyncAt     *time.Time `json:"last_sync_at,omitempty"`
 	LastDeltaToken string     `json:"last_delta_token,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// LastFullAt é o horário do último full sync bem-sucedido (nil = nunca).
+	LastFullAt *time.Time `json:"last_full_at,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
 type SyncStatus struct {

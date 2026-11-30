@@ -84,6 +84,7 @@ func main() {
 			sfSyncSvc,
 			cfg.SalesForce.SyncInterval,
 			cfg.SalesForce.FullSyncInterval,
+			cfg.SalesForce.FullSyncRetryInterval,
 		))
 	} else {
 		log.Warn().Msg("worker: SalesForce/Carta não configurado ou desabilitado, fonte ignorada")
