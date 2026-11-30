@@ -178,7 +178,7 @@ func TestManager_TriggerSync_DeltaKeepsSync(t *testing.T) {
 	}
 }
 
-// periodicFullStubSource combina FullSyncer com intervalos curtos de delta/full.
+// periodicFullStubSource combina FullSyncer com SyncInterval e FullSyncInterval curtos.
 type periodicFullStubSource struct {
 	fullStubSource
 	deltaInterval time.Duration
