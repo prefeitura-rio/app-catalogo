@@ -178,18 +178,26 @@ func TestManager_TriggerSync_DeltaKeepsSync(t *testing.T) {
 	}
 }
 
-// periodicFullStubSource combina FullSyncer com intervalo curto de full sync.
+// periodicFullStubSource combina FullSyncer com intervalos curtos de delta/full.
 type periodicFullStubSource struct {
 	fullStubSource
-	fullInterval time.Duration
+	deltaInterval time.Duration
+	fullInterval  time.Duration
 }
 
+func (s *periodicFullStubSource) SyncInterval() time.Duration {
+	if s.deltaInterval > 0 {
+		return s.deltaInterval
+	}
+	return time.Hour
+}
 func (s *periodicFullStubSource) FullSyncInterval() time.Duration { return s.fullInterval }
 
 func TestManager_Start_PeriodicFullSync(t *testing.T) {
 	m := NewManager()
 	src := &periodicFullStubSource{
 		fullStubSource: fullStubSource{stubSource: stubSource{name: "salesforce"}},
+		deltaInterval:  20 * time.Millisecond,
 		fullInterval:   40 * time.Millisecond,
 	}
 	m.Register(src)
@@ -198,18 +206,23 @@ func TestManager_Start_PeriodicFullSync(t *testing.T) {
 	defer cancel()
 	go m.Start(ctx)
 
-	waitCalled(&src.callCount) // sync inicial (delta)
+	// Full na startup (substitui o delta inicial).
 	deadline := time.Now().Add(2 * time.Second)
-	for src.fullCount.Load() == 0 && time.Now().Before(deadline) {
+	for src.fullCount.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if src.fullCount.Load() < 1 {
+		t.Fatalf("esperava FullSync inicial, got %d", src.fullCount.Load())
+	}
+
+	// Segundo full no ciclo periódico (≥ fullInterval após o inicial).
+	for src.fullCount.Load() < 2 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 
-	if src.fullCount.Load() < 1 {
-		t.Fatalf("esperava ao menos 1 FullSync periódico, got %d", src.fullCount.Load())
-	}
-	if src.callCount.Load() < 1 {
-		t.Fatalf("esperava sync inicial delta, got %d", src.callCount.Load())
+	if src.fullCount.Load() < 2 {
+		t.Fatalf("esperava FullSync periódico após o inicial, got %d", src.fullCount.Load())
 	}
 }
 
@@ -217,19 +230,20 @@ func TestManager_Start_FullSyncIntervalZeroSkipsTicker(t *testing.T) {
 	m := NewManager()
 	src := &periodicFullStubSource{
 		fullStubSource: fullStubSource{stubSource: stubSource{name: "salesforce"}},
+		deltaInterval:  20 * time.Millisecond,
 		fullInterval:   0,
 	}
 	m.Register(src)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
 	m.Start(ctx)
 
 	if src.fullCount.Load() != 0 {
 		t.Fatalf("full interval 0 não deveria disparar FullSync, got %d", src.fullCount.Load())
 	}
-	if src.callCount.Load() != 1 {
-		t.Fatalf("sync inicial delta esperada 1, got %d", src.callCount.Load())
+	if src.callCount.Load() < 1 {
+		t.Fatalf("sync inicial delta esperada ≥1, got %d", src.callCount.Load())
 	}
 }
 

@@ -228,25 +228,36 @@ func (m *Manager) runSource(ctx context.Context, s DataSource) {
 	observability.SyncIntervalSeconds.WithLabelValues(s.Name()).Set(s.SyncInterval().Seconds())
 	observability.SyncScheduleStartTimestamp.WithLabelValues(s.Name()).SetToCurrentTime()
 
-	// Sync inicial na startup
-	if err := m.scheduledSync(ctx, s, triggerInitial); err != nil {
-		log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro na sync inicial")
-	}
-
 	ticker := time.NewTicker(s.SyncInterval())
 	defer ticker.Stop()
 
-	var fullC <-chan time.Time
+	// Full periódico: em vez de um segundo time.Ticker (em Go ≥1.23 o *Ticker
+	// pode ser GC'd se só o channel ficar referenciado — o tick de 24h nunca
+	// disparava), checamos o prazo a cada tick do delta.
+	var (
+		fullEvery time.Duration
+		nextFull  time.Time
+	)
 	if pfs, ok := s.(PeriodicFullSyncer); ok {
 		if iv := pfs.FullSyncInterval(); iv > 0 {
-			fullTicker := time.NewTicker(iv)
-			defer fullTicker.Stop()
-			fullC = fullTicker.C
+			fullEvery = iv
 			log.Info().
 				Str("source", s.Name()).
-				Dur("full_interval", iv).
+				Dur("full_interval", fullEvery).
 				Msg("datasource: full sync periódico ativado")
 		}
+	}
+
+	// Sync inicial: full quando a fonte tem full periódico (cobre o delta e
+	// evita esperar SALESFORCE_FULL_SYNC_INTERVAL após o deploy/restart).
+	if fullEvery > 0 {
+		log.Info().Str("source", s.Name()).Msg("datasource: disparando full sync inicial")
+		if err := m.scheduledFullSync(ctx, s, triggerInitial); err != nil {
+			log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no full sync inicial")
+		}
+		nextFull = time.Now().Add(fullEvery)
+	} else if err := m.scheduledSync(ctx, s, triggerInitial); err != nil {
+		log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro na sync inicial")
 	}
 
 	for {
@@ -255,12 +266,19 @@ func (m *Manager) runSource(ctx context.Context, s DataSource) {
 			log.Info().Str("source", s.Name()).Msg("datasource: encerrado")
 			return
 		case <-ticker.C:
+			if fullEvery > 0 && !time.Now().Before(nextFull) {
+				log.Info().
+					Str("source", s.Name()).
+					Dur("full_interval", fullEvery).
+					Msg("datasource: disparando full sync periódico")
+				if err := m.scheduledFullSync(ctx, s, triggerPeriodicFull); err != nil {
+					log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no full sync periódico")
+				}
+				nextFull = time.Now().Add(fullEvery)
+				continue
+			}
 			if err := m.scheduledSync(ctx, s, triggerPeriodic); err != nil {
 				log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no sync periódico")
-			}
-		case <-fullC:
-			if err := m.scheduledFullSync(ctx, s, triggerPeriodicFull); err != nil {
-				log.Error().Err(err).Str("source", s.Name()).Msg("datasource: erro no full sync periódico")
 			}
 		}
 	}
