@@ -46,8 +46,23 @@ type FullSyncer interface {
 }
 
 // PeriodicFullSyncer é FullSyncer com intervalo próprio de full sync agendado
-// no worker. FullSyncInterval <= 0 desliga o ticker (só delta e sync manual).
+// no worker. FullSyncInterval <= 0 desliga o full agendado (só delta e sync manual).
+//
+// O prazo do próximo full é LastFullSyncAt + FullSyncInterval. LastFullSyncAt
+// precisa vir de armazenamento durável (não de memória do processo), para a
+// cadência sobreviver a restarts e contar também os fulls manuais.
 type PeriodicFullSyncer interface {
 	FullSyncer
 	FullSyncInterval() time.Duration
+
+	// LastFullSyncAt devolve o horário do último full sync bem-sucedido; o zero
+	// time significa que nenhum full foi registrado (o full é devido já).
+	LastFullSyncAt(ctx context.Context) (time.Time, error)
+}
+
+// FullSyncRetrier é implementada, opcionalmente, pela fonte que quer escolher a
+// espera antes de repetir um full agendado que falhou. Sem ela (ou com valor
+// <= 0), vale DefaultFullSyncRetryInterval.
+type FullSyncRetrier interface {
+	FullSyncRetryInterval() time.Duration
 }

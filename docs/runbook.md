@@ -42,7 +42,7 @@ Este documento não traz segredos. Valores sensíveis vivem no Infisical (Secret
 | Redis (Valkey `redis` no namespace `catalogo`) | cache de busca, vetores e recomendação | a API segue sem cache (log `redis indisponível — cache desativado` no startup); mais carga no banco |
 | Keycloak (realm de `KEYCLOAK_REALM`) | JWKS para verificar o JWT; `client_credentials` para chamar app-rmi e app-go-api | rotas `/api/v1/*` respondem 401; recomendação personalizada e sync do app-go-api falham |
 | Heimdall (`HEIMDALL_BASE_URL`, timeout 3 s) | papéis admin em `/api/v1/admin/*` | todo usuário autenticado fica `USER`: admins recebem 403 nas rotas de gestão |
-| SalesForce / Carta de Serviços (API CloudHub, `SALESFORCE_INSTANCE_URL`) | sync da Carta (delta a cada 15 min, full a cada `SALESFORCE_FULL_SYNC_INTERVAL`, padrão 24 h) e o detalhe de cada serviço do webhook | a Carta fica desatualizada; eventos do webhook ficam pendentes com nova tentativa |
+| SalesForce / Carta de Serviços (API CloudHub, `SALESFORCE_INSTANCE_URL`) | sync da Carta (delta a cada 15 min, full a cada `SALESFORCE_FULL_SYNC_INTERVAL` do último full, padrão 24 h; ver [Full sync agendado](#full-sync-agendado-da-carta)) e o detalhe de cada serviço do webhook | a Carta fica desatualizada; eventos do webhook ficam pendentes com nova tentativa |
 | app-go-api (`APP_GO_API_BASE_URL`) | cursos, vagas e MEI (sync completo a cada 30 min) | itens desses tipos ficam desatualizados; nada é apagado |
 | app-rmi (`RMI_BASE_URL`) | perfil do cidadão, no caminho síncrono de `GET /api/v1/recommendations` | o circuit breaker abre e a recomendação cai na genérica (sem personalização) |
 | Gemini (`GOOGLE_API_KEY`, opcional) | embeddings para busca semântica | a busca fica só FTS; o backfill para |
@@ -88,7 +88,7 @@ curl -s localhost:9092/metrics | grep '^catalogo_'
 
 | Métrica | Processo | Labels | Leitura |
 |---------|----------|--------|---------|
-| `catalogo_sync_runs_total` | worker (agendada), API (manual) | `source`, `trigger` (`initial`, `periodic`, `periodic_full`, `manual`), `result` (`success`, `failure`) | execução de sync contada depois das novas tentativas |
+| `catalogo_sync_runs_total` | worker (agendada), API (manual) | `source`, `trigger` (`initial`, `periodic`, `periodic_full`, `manual`), `result` (`success`, `failure`) | execução de sync contada depois das novas tentativas; no startup o `initial` do SalesForce é full quando o full agendado está vencido e delta caso contrário (ver [Full sync agendado](#full-sync-agendado-da-carta)) |
 | `catalogo_sync_retries_total` | idem | `source` | novas tentativas depois de falha (até 4 tentativas em ~3,5 min) |
 | `catalogo_sync_duration_seconds` | idem | `source`, `type` (= trigger) | duração de cada tentativa |
 | `catalogo_sync_last_success_timestamp_seconds` | idem | `source` | horário Unix do último sucesso; só existe depois do primeiro sucesso do processo |
@@ -226,6 +226,21 @@ Pontos de atenção:
 - A API só conhece as fontes `salesforce` e `app-go-api`, e só quando configuradas (`SALESFORCE_INSTANCE_URL` com `SALESFORCE_SYNC_ENABLED`; `APP_GO_API_BASE_URL` com `APP_GO_API_SYNC_ENABLED`). Para `source=typesense` (fonte legada desligada), uma fonte desconhecida ou uma não configurada a resposta é 400 e nada roda; `available_sources` lista as fontes que aquele pod dispara.
 - O **Typesense** foi desligado: nem a API nem o worker o sincronizam, e as variáveis `TYPESENSE_*` que ainda estiverem no Secret são ignoradas.
 
+### Full sync agendado da Carta
+
+O worker mantém dois ritmos para a Carta: o delta a cada `SALESFORCE_SYNC_INTERVAL` (15 min) e o full a cada `SALESFORCE_FULL_SYNC_INTERVAL` (24 h; `0` desliga). `SALESFORCE_FULL_SYNC_RETRY_INTERVAL` (1 h) define a espera antes de repetir um full que falhou. Há um único ticker, o do delta; a cada tick o worker lê `last_full_at` em `salesforce_sync_cursor` (o horário do último full **bem-sucedido**, de qualquer origem: agendado, [manual](#sync-manual) ou o full que o delta dispara sozinho quando falta cursor ou `cartaSyncVersion` mudou) e roda o full se `agora >= last_full_at + intervalo`; senão roda o delta.
+
+- **Startup**: se o full está vencido (ou nunca houve full, `last_full_at` nulo), o worker roda um **full** no lugar do delta inicial; se não, roda o delta. Restart, crashloop e deploy dentro do intervalo não refazem o full. No primeiro startup depois da migration `000016` o `last_full_at` é nulo, então roda um full uma vez.
+- **Falha**: um full que falha (depois das 4 tentativas) não grava `last_full_at` e não é repetido a cada tick: o worker espera `min(SALESFORCE_FULL_SYNC_RETRY_INTERVAL, SALESFORCE_FULL_SYNC_INTERVAL)` (padrão 1 h; valor `<= 0` ou ausente usa 1 h; o valor só vale depois do restart do worker) e, enquanto isso, o delta segue rodando. O erro aparece como `datasource: erro no full sync agendado` e em `catalogo_sync_runs_total{trigger="periodic_full"|"initial",result="failure"}`. Falha ao ler `last_full_at` só adia o full para o próximo tick (log `falha ao ler last_full_at`).
+- **Logs**: `disparando full sync inicial` / `disparando full sync periódico` (com `last_full_at`) antes de `salesforce: iniciando sync full=true`; `full sync inicial dispensado` quando o startup roda só o delta.
+
+Efeitos que valem saber ao ler métricas e alertas:
+
+- **Deriva do prazo**: o full só é checado nos ticks do delta, então roda até `SALESFORCE_SYNC_INTERVAL` (15 min) depois de vencido, e o `last_full_at` é gravado ao **fim** do full (o período real é 24 h mais a duração do full). Com `SALESFORCE_FULL_SYNC_INTERVAL` menor que `SALESFORCE_SYNC_INTERVAL`, todo tick vira full e o delta não roda.
+- **Full ocupa o ciclo do delta**: enquanto o full roda (e nas novas tentativas, até ~3,5 min de espera), nenhum delta roda. O tick que cai durante o full fica pendente e dispara um delta logo depois (barato). Se um full passar de 2× o intervalo (30 min), o alerta de sync atrasado (`catalogo_sync_last_success_timestamp_seconds`) dispara mesmo sem falha; compare com a duração em `catalogo_sync_duration_seconds{type="initial"|"periodic_full"}`.
+- **`trigger="initial"` mistura full e delta**: no SalesForce o startup é full ou delta conforme o `last_full_at`. Para separar, use os logs acima ou o `event_type` (`full_sync`/`delta_sync`) em `/admin/sync/status`; o `trigger="periodic_full"` é sempre full.
+- **Rolling update do worker** (`maxSurge: 1`): por alguns segundos os pods antigo e novo coexistem; se o full estiver vencido nessa hora, os dois podem rodar um full ao mesmo tempo (as escritas são upserts idempotentes; o custo é carga dobrada no CloudHub).
+
 ### Fila do webhook SalesForce
 
 Todo evento válido do webhook (HMAC conferido) é gravado em `salesforce_webhook_events` antes da resposta (`queued`) e processado em seguida. Não existe status `failed`: a coluna `status` só tem `pending` e `completed`. Um evento que falhou continua `pending`, com `last_error` preenchido, `attempts` incrementado e `next_attempt_at` adiado (30 s, 1 min, 2 min… até 1 h, sem desistir). O reprocessador roda **na API**, a cada 30 s, só quando `SALESFORCE_WEBHOOK_SECRET` está definido; ele assume até 20 eventos vencidos por passada (`FOR UPDATE SKIP LOCKED`, seguro com várias réplicas) e também retoma os que ficaram sem dono porque o pod reiniciou (lease de 2 min). Eventos concluídos ficam 7 dias e depois são apagados.
@@ -309,7 +324,7 @@ Os valores vêm do Secret `catalogo-secrets` (sincronizado do Infisical pelo ope
 | Variável | Padrão |
 |----------|--------|
 | `SALESFORCE_INSTANCE_URL`, `SALESFORCE_BASE_SERVICE_URL` | vazio, `https://prefeitura.rio` |
-| `SALESFORCE_SYNC_INTERVAL`, `SALESFORCE_FULL_SYNC_INTERVAL`, `SALESFORCE_DETAIL_CONCURRENCY` | `15m`, `24h` (0 desliga o full agendado), `8` |
+| `SALESFORCE_SYNC_INTERVAL`, `SALESFORCE_FULL_SYNC_INTERVAL`, `SALESFORCE_FULL_SYNC_RETRY_INTERVAL`, `SALESFORCE_DETAIL_CONCURRENCY` | `15m`, `24h` (0 desliga o full agendado), `1h` (espera para repetir um full agendado que falhou), `8` |
 | `APP_GO_API_BASE_URL`, `APP_GO_API_SYNC_INTERVAL` | vazio, `30m` |
 | `RMI_BASE_URL` | vazio |
 | `CITIZEN_PROFILE_STALE_THRESHOLD`, `CITIZEN_PROFILE_SYNC_INTERVAL` | `1h`, `24h` |
