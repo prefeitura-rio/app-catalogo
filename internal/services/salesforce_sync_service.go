@@ -36,8 +36,10 @@ const (
 	// agendado já estiver vencido no startup, o worker roda o FullSync direto e
 	// o efeito é o mesmo.
 	//
-	// Histórico: "" (antes do versionamento); "2" (responsibleOrgUnitSiciCode → sici_code).
-	cartaSyncVersion = "2"
+	// Histórico: "" (antes do versionamento); "2" (responsibleOrgUnitSiciCode → sici_code);
+	// "3" (costValueText; chaves costNotes/serviceDeadlineNotes removidas do
+	// source_data; cost sem "A combinar").
+	cartaSyncVersion = "3"
 )
 
 var htmlTagPattern = regexp.MustCompile(`(?i)<[^>]*>`)
@@ -729,6 +731,8 @@ func MapCartaServiceDetail(detail *clients.CartaServiceDetail, baseServiceURL st
 		return nil
 	}
 
+	// costNotes/serviceDeadlineNotes não existem em CartaServiceInfo: se o upstream
+	// ainda as enviar, o decode as ignora e elas não chegam ao source_data.
 	sourceData, _ := json.Marshal(detail)
 	status := mapCartaArticleStatus(detail.ArticleStatus)
 
