@@ -1826,24 +1826,24 @@
         "type": "object",
         "properties": {
           "cost": {
-            "type": "string"
-          },
-          "costNotes": {
+            "description": "Cost é \"Gratuito\" ou \"Pago\" (o valor \"A combinar\" foi descontinuado).",
             "type": "string"
           },
           "costValue": {
             "type": "number"
           },
+          "costValueText": {
+            "description": "CostValueText é o valor do custo em texto livre (ex.: \"Pagamento de DARM\");\nCostValue é null quando este campo está preenchido.\nÉ texto puro (até 255 caracteres, sem HTML): quem consome deve escapá-lo ao renderizar.",
+            "type": "string"
+          },
           "fullDescription": {
             "type": "string"
           },
           "isFree": {
+            "description": "IsFree é derivado de Cost no Salesforce (Gratuito => true).",
             "type": "boolean"
           },
           "serviceDeadline": {
-            "type": "string"
-          },
-          "serviceDeadlineNotes": {
             "type": "string"
           },
           "summary": {

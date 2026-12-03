@@ -104,28 +104,32 @@ type CartaSubtheme struct {
 
 // CartaServiceListItem é o item retornado por GET /subthemes/{slug}/services.
 type CartaServiceListItem struct {
-	Slug                        string   `json:"slug"`
-	Name                        string   `json:"name"`
-	ServiceCatalogID            string   `json:"serviceCatalogId"`
-	ArticleID                   string   `json:"articleId"`
-	ArticleVersion              int      `json:"articleVersion"`
-	ArticleStatus               string   `json:"articleStatus"`
-	CreatedDate                 string   `json:"createdDate"`
-	LastModifiedDate            string   `json:"lastModifiedDate"`
-	LastPublishedDate           string   `json:"lastPublishedDate"`
-	ResponsibleOrgUnit          string   `json:"responsibleOrgUnit"`
-	ResponsibleOrgUnitShortName string   `json:"responsibleOrgUnitShortName"`
-	ResponsibleOrgUnitSiciCode  *string  `json:"responsibleOrgUnitSiciCode"`
-	Summary                     string   `json:"summary"`
-	ServiceDeadline             *string  `json:"serviceDeadline"`
-	ServiceDeadlineNotes        *string  `json:"serviceDeadlineNotes"`
-	Cost                        *string  `json:"cost"`
-	CostValue                   *float64 `json:"costValue"`
-	CostNotes                   *string  `json:"costNotes"`
-	IsFree                      bool     `json:"isFree"`
-	FixarDestaque               bool     `json:"fixarDestaque"`
-	AllowTicketSubmission       bool     `json:"allowTicketSubmission"`
-	AllowsAnonymity             bool     `json:"allowsAnonymity"`
+	Slug                        string  `json:"slug"`
+	Name                        string  `json:"name"`
+	ServiceCatalogID            string  `json:"serviceCatalogId"`
+	ArticleID                   string  `json:"articleId"`
+	ArticleVersion              int     `json:"articleVersion"`
+	ArticleStatus               string  `json:"articleStatus"`
+	CreatedDate                 string  `json:"createdDate"`
+	LastModifiedDate            string  `json:"lastModifiedDate"`
+	LastPublishedDate           string  `json:"lastPublishedDate"`
+	ResponsibleOrgUnit          string  `json:"responsibleOrgUnit"`
+	ResponsibleOrgUnitShortName string  `json:"responsibleOrgUnitShortName"`
+	ResponsibleOrgUnitSiciCode  *string `json:"responsibleOrgUnitSiciCode"`
+	Summary                     string  `json:"summary"`
+	ServiceDeadline             *string `json:"serviceDeadline"`
+	// Cost é "Gratuito" ou "Pago" (o valor "A combinar" foi descontinuado).
+	Cost      *string  `json:"cost"`
+	CostValue *float64 `json:"costValue"`
+	// CostValueText é o valor do custo em texto livre (ex.: "Pagamento de DARM");
+	// CostValue é null quando este campo está preenchido.
+	// É texto puro (até 255 caracteres, sem HTML): quem consome deve escapá-lo ao renderizar.
+	CostValueText *string `json:"costValueText"`
+	// IsFree é derivado de Cost no Salesforce (Gratuito => true).
+	IsFree                bool `json:"isFree"`
+	FixarDestaque         bool `json:"fixarDestaque"`
+	AllowTicketSubmission bool `json:"allowTicketSubmission"`
+	AllowsAnonymity       bool `json:"allowsAnonymity"`
 }
 
 // EffectiveModifiedAt retorna o maior timestamp entre lastModified e lastPublished.
@@ -168,15 +172,19 @@ type CartaServiceFlags struct {
 }
 
 type CartaServiceInfo struct {
-	Summary              string   `json:"summary"`
-	FullDescription      string   `json:"fullDescription"`
-	TargetAudience       []string `json:"targetAudience"`
-	Cost                 *string  `json:"cost"`
-	CostValue            *float64 `json:"costValue"`
-	CostNotes            *string  `json:"costNotes"`
-	IsFree               bool     `json:"isFree"`
-	ServiceDeadline      *string  `json:"serviceDeadline"`
-	ServiceDeadlineNotes *string  `json:"serviceDeadlineNotes"`
+	Summary         string   `json:"summary"`
+	FullDescription string   `json:"fullDescription"`
+	TargetAudience  []string `json:"targetAudience"`
+	// Cost é "Gratuito" ou "Pago" (o valor "A combinar" foi descontinuado).
+	Cost      *string  `json:"cost"`
+	CostValue *float64 `json:"costValue"`
+	// CostValueText é o valor do custo em texto livre (ex.: "Pagamento de DARM");
+	// CostValue é null quando este campo está preenchido.
+	// É texto puro (até 255 caracteres, sem HTML): quem consome deve escapá-lo ao renderizar.
+	CostValueText *string `json:"costValueText"`
+	// IsFree é derivado de Cost no Salesforce (Gratuito => true).
+	IsFree          bool    `json:"isFree"`
+	ServiceDeadline *string `json:"serviceDeadline"`
 }
 
 type CartaHowToRequest struct {

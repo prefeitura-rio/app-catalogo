@@ -1815,7 +1815,18 @@ components:
           type: ["string", "null"]
           description: Código SICI do órgão responsável (texto; null quando ausente)
         flags: { $ref: "#/components/schemas/CartaServiceFlags" }
-        info: { type: object }
+        info:
+          type: object
+          description: |
+            Informações do serviço. Campos de custo: `cost` (`Gratuito` | `Pago`), `costValue`
+            (número; null quando há texto), `costValueText` (texto livre, ex. "Pagamento de DARM";
+            null quando há valor numérico) e `isFree` (derivado de `cost`).
+            `costValue` e `costValueText` são mutuamente exclusivos: no máximo um vem preenchido.
+            `costValueText` é **texto puro** (até 255 caracteres, sem HTML) e chega sem sanitização
+            adicional: quem consome deve escapá-lo ao renderizar (nunca inserir como HTML).
+            Artigos com custo ainda não revisado trazem `cost` = "Pago", `costValue` null e
+            `costValueText` = "Pendente Edição - SUBTD"; o consumidor decide se exibe esse texto.
+            As chaves `costNotes` e `serviceDeadlineNotes` foram **removidas** (breaking).
         howToRequest: { type: object }
         channels:
           type: array

@@ -424,6 +424,71 @@ func TestMapCartaServiceDetail_Happy(t *testing.T) {
 	}
 }
 
+// As observações de custo/prazo foram removidas do contrato: mesmo que o
+// upstream ainda as envie, elas não chegam ao source_data.
+func TestMapCartaServiceDetail_DropsRemovedNotesKeys(t *testing.T) {
+	var d clients.CartaServiceDetail
+	payload := `{"slug":"iptu-notas","name":"IPTU notas","info":{"cost":"Pago","costNotes":"obs custo","serviceDeadlineNotes":"obs prazo"}}`
+	if err := json.Unmarshal([]byte(payload), &d); err != nil {
+		t.Fatal(err)
+	}
+
+	item := MapCartaServiceDetail(&d, "https://prefeitura.rio")
+	if item == nil {
+		t.Fatal("nil item")
+	}
+	var raw struct {
+		Info map[string]any `json:"info"`
+	}
+	if err := json.Unmarshal(item.SourceData, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"costNotes", "serviceDeadlineNotes"} {
+		if _, ok := raw.Info[key]; ok {
+			t.Fatalf("chave %q não deveria estar no source_data", key)
+		}
+	}
+	if raw.Info["cost"] != "Pago" {
+		t.Fatalf("cost=%v", raw.Info["cost"])
+	}
+}
+
+// Custo em texto livre: costValueText é persistido, costValue fica null e a tag
+// de custo é o cost ("Pago").
+func TestMapCartaServiceDetail_CostValueText(t *testing.T) {
+	d := sampleDetail("alvara-darm", "Alvará com DARM")
+	cost, text := "Pago", "Pagamento de DARM"
+	d.Info.Cost = &cost
+	d.Info.IsFree = false
+	d.Info.CostValue = nil
+	d.Info.CostValueText = &text
+
+	item := MapCartaServiceDetail(d, "https://prefeitura.rio")
+	if item == nil {
+		t.Fatal("nil item")
+	}
+	var raw struct {
+		Info map[string]any `json:"info"`
+	}
+	if err := json.Unmarshal(item.SourceData, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw.Info["costValueText"] != text {
+		t.Fatalf("costValueText=%v", raw.Info["costValueText"])
+	}
+	if v, ok := raw.Info["costValue"]; !ok || v != nil {
+		t.Fatalf("costValue deveria ser null, got %v (presente=%v)", v, ok)
+	}
+	var hasPago, hasGratuito bool
+	for _, tag := range item.Tags {
+		hasPago = hasPago || tag == "Pago"
+		hasGratuito = hasGratuito || tag == "Gratuito"
+	}
+	if !hasPago || hasGratuito {
+		t.Fatalf("tags=%v", item.Tags)
+	}
+}
+
 func TestMapCartaServiceDetail_PreservesActiveCategoryFlags(t *testing.T) {
 	d := sampleDetail("iptu-2026", "IPTU 2026")
 	d.Flags = clients.CartaServiceFlags{
@@ -816,7 +881,7 @@ func TestDeltaSync_NoCursorFallsBackToFull(t *testing.T) {
 // os serviços sem lastModified novo, para preencher os campos que o mapeamento
 // passou a extrair (ex.: sici_code), e então gravar a versão atual.
 func TestDeltaSync_OutdatedMappingVersionRunsFullSync(t *testing.T) {
-	for _, token := range []string{"", "1"} {
+	for _, token := range []string{"", "1", "2"} {
 		t.Run("token="+token, func(t *testing.T) {
 			since := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 			code := "1552"

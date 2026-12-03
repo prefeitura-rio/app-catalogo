@@ -279,6 +279,50 @@ func TestCartaServicosClient_GetService_Happy(t *testing.T) {
 	}
 }
 
+// Custo em texto livre: costValueText chega preenchido com costValue null; o
+// payload pode vir sem as chaves de observação (removidas) ou ainda com elas
+// (null ou preenchidas): o client as ignora.
+func TestCartaServicosClient_GetService_CostValueText(t *testing.T) {
+	cases := map[string]map[string]any{
+		"sem chaves de observacao": {
+			"cost": "Pago", "costValue": nil, "costValueText": "Pagamento de DARM", "isFree": false,
+		},
+		"observacoes null": {
+			"cost": "Pago", "costValue": nil, "costValueText": "Pagamento de DARM", "isFree": false,
+			"costNotes": nil, "serviceDeadlineNotes": nil,
+		},
+		"observacoes legadas preenchidas": {
+			"cost": "Pago", "costValue": nil, "costValueText": "Pagamento de DARM", "isFree": false,
+			"costNotes": "obs custo", "serviceDeadlineNotes": "obs prazo",
+		},
+	}
+	for name, info := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{"slug": "alvara", "name": "Alvará", "info": info},
+				})
+			}))
+			defer srv.Close()
+
+			detail, err := mustCartaClient(t, srv.URL).GetService(context.Background(), "alvara")
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := detail.Info
+			if in.Cost == nil || *in.Cost != "Pago" || in.IsFree {
+				t.Fatalf("cost/isFree inesperados: %+v", in)
+			}
+			if in.CostValue != nil {
+				t.Fatalf("costValue deveria ser nil, got %v", *in.CostValue)
+			}
+			if in.CostValueText == nil || *in.CostValueText != "Pagamento de DARM" {
+				t.Fatalf("costValueText=%v", in.CostValueText)
+			}
+		})
+	}
+}
+
 func TestCartaServicosClient_GetService_Redirect301(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/services/slug-antigo") {
