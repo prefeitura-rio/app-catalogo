@@ -19,7 +19,7 @@ func TestScoreItem_SemPerfil(t *testing.T) {
 		TargetAudience: nil,
 	}
 
-	score, breakdown := svc.scoreItem(item, nil, typeWeights)
+	score, breakdown := svc.scoreItem(item, recommendationAudience{}, typeWeights)
 
 	if score <= 0 || score > 1 {
 		t.Errorf("score esperado entre 0 e 1, got %.2f", score)
@@ -49,7 +49,7 @@ func TestScoreItem_PerfilCompleto_Match(t *testing.T) {
 		TargetAudience: audience,
 	}
 
-	score, _ := svc.scoreItem(item, profile, typeWeights)
+	score, _ := svc.scoreItem(item, recommendationAudience{profile: profile}, typeWeights)
 
 	// Com todos os campos batendo, o score deve ser alto (> 0.7)
 	if score < 0.7 {
@@ -78,8 +78,8 @@ func TestScoreItem_PerfilCompleto_SemMatch(t *testing.T) {
 		TargetAudience: audience,
 	}
 
-	scoreMatch, _ := svc.scoreItem(item, profile, typeWeights)
-	scoreNone, _ := svc.scoreItem(item, nil, typeWeights)
+	scoreMatch, _ := svc.scoreItem(item, recommendationAudience{profile: profile}, typeWeights)
+	scoreNone, _ := svc.scoreItem(item, recommendationAudience{}, typeWeights)
 
 	// Perfil não-match deve ter score menor que o anônimo (que usa defaults neutros)
 	if scoreMatch >= scoreNone {
@@ -100,8 +100,8 @@ func TestScoreItem_PCD_ItemComAcessibilidade(t *testing.T) {
 		TargetAudience: audience,
 	}
 
-	scorePCD, breakdownPCD := svc.scoreItem(item, profilePCD, typeWeights)
-	scoreSemPCD, _ := svc.scoreItem(item, profileSemPCD, typeWeights)
+	scorePCD, breakdownPCD := svc.scoreItem(item, recommendationAudience{profile: profilePCD}, typeWeights)
+	scoreSemPCD, _ := svc.scoreItem(item, recommendationAudience{profile: profileSemPCD}, typeWeights)
 
 	// PCD com item acessível deve ter score de acessibilidade = 1.0
 	expectedAcessibilidadeContrib := models.DefaultWeights.Acessibilidade * 1.0
