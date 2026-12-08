@@ -4,20 +4,23 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+    inputs:
+      expected_preview_hash:
+        description: 'Hash do ReplicaSet de preview criado pela recarga (somente staging)'
+        required: true
+        type: string
 
-# Um deploy de staging por vez: todos os runs promovem o mesmo Rollout
-# catalogo, e dois em paralelo podem promover o preview do outro ou abortar o
-# Rollout que o outro está promovendo. Nunca cancela o run em andamento; o
-# GitHub mantém um só pendente (um push novo substitui o pendente), e o
-# commit pulado entra no diff do seguinte porque deploy-staging-check.sh
-# compara com o último deploy bem-sucedido.
+# Fila única para deploy e recarga, sem substituir um deploy pendente por dispatch.
 concurrency:
-  group: deploy-staging
+  group: ${{ github.ref == 'refs/heads/main' && 'deploy-staging' || github.run_id }}
   cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy-and-test:
     name: Build, Deploy & Promote
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     # O padrão do GitHub é 6 h: um run travado seguraria a fila de deploys de
     # staging. Um run normal leva ~4 min; os passos com limite próprio (espera
@@ -150,16 +153,9 @@ jobs:
         with:
           version: latest
 
-      - name: Install Argo Rollouts kubectl plugin
-        if: steps.check-k8s-only.outputs.promote == 'true'
-        run: |
-          curl -fLO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64
-          chmod +x ./kubectl-argo-rollouts-linux-amd64
-          sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
-
       - name: Configure kubectl for GKE
         if: steps.check-k8s-only.outputs.promote == 'true'
-        run: gcloud container clusters get-credentials --dns-endpoint application --zone=us-central1 --project="${{ vars.GCP_PROJECT_ID }}"
+        run: gcloud container clusters get-credentials --dns-endpoint application --region=us-central1 --project="${{ vars.GCP_PROJECT_ID }}"
 
       - name: Update ArgoCD Application image override
         if: steps.check-k8s-only.outputs.k8s_only != 'true'
@@ -179,71 +175,14 @@ jobs:
 
           echo "✅ ArgoCD Application updated and refresh triggered"
 
-      - name: Wait for ArgoCD sync and blue-green preview
-        if: steps.check-k8s-only.outputs.k8s_only != 'true'
-        timeout-minutes: 10
-        run: |
-          echo "Waiting for ArgoCD to sync and create blue-green preview..."
-          echo "Expected image: $IMAGE_NAME:latest@$DIGEST"
-
-          for i in {1..60}; do
-            CURRENT_IMAGE=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || echo "")
-            SYNC_STATUS=$(kubectl get application catalogo -n argocd \
-              -o jsonpath='{.status.sync.status}' 2>/dev/null || echo "")
-
-            echo "Attempt $i/60: Image=$CURRENT_IMAGE, ArgoCD Sync=$SYNC_STATUS"
-
-            # Compara só o digest: o patch do CI e o Image Updater usam :latest@DIGEST,
-            # mas qualquer tag com o mesmo digest é a mesma imagem.
-            if [[ "$CURRENT_IMAGE" == *"@$DIGEST" ]]; then
-              echo "✅ Rollout spec já está na imagem correta (digest: $DIGEST)"
-              break
-            fi
-
-            if [ $i -eq 60 ]; then
-              echo "❌ Timeout waiting for rollout image update"
-              echo "Expected digest: $DIGEST"
-              echo "Current image:   $CURRENT_IMAGE"
-              exit 1
-            fi
-
-            sleep 5
-          done
-
-          echo "Waiting for blue-green preview pod to be Running..."
-          for i in {1..60}; do
-            PREVIEW_POD=$(kubectl get pods -n catalogo -l app=catalogo \
-              --field-selector=status.phase=Running \
-              -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
-            if [ -n "$PREVIEW_POD" ]; then
-              echo "Preview pod $PREVIEW_POD is Running"
-              break
-            fi
-            if [ $i -eq 60 ]; then
-              echo "Timeout waiting for preview pod"
-              kubectl get pods -n catalogo -l app=catalogo
-              exit 1
-            fi
-            echo "Attempt $i/60: Waiting for preview pod..."
-            sleep 3
-          done
-
-          kubectl argo rollouts get rollout catalogo -n catalogo
-
-          # Aguarda o pod de preview ficar Ready (migrations concluídas + API respondendo)
-          echo "Waiting for preview pod to be Ready (health probes passing)..."
-          kubectl wait pod -n catalogo -l app=catalogo \
-            --for=condition=Ready --timeout=300s || true
-
       # Build pulado, mas o diff toca k8s/ (scripts/deploy-staging-check.sh):
       # a imagem fica a mesma (o override do Argo CD não muda), o Argo CD aplica
       # os manifests deste commit e, se o pod template mudou, o Rollout cria um
       # ReplicaSet de preview e pausa em BlueGreenPause. Sem promover, ele fica
       # preso em Paused e o Service ativo segue no ReplicaSet antigo.
-      - name: Wait for ArgoCD sync and blue-green preview (k8s only)
+      - name: Wait for ArgoCD sync (k8s only)
         if: steps.check-k8s-only.outputs.k8s_only == 'true' && steps.check-k8s-only.outputs.promote == 'true'
-        timeout-minutes: 20
+        timeout-minutes: 10
         run: |
           echo "Build pulado: esperando o Argo CD aplicar os manifests de $GITHUB_SHA..."
           kubectl annotate application catalogo -n argocd \
@@ -273,98 +212,13 @@ jobs:
             sleep 5
           done
 
-          echo "Esperando o Rollout observar a nova geração..."
-          for i in {1..120}; do
-            GENERATION=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.metadata.generation}' 2>/dev/null || echo "")
-            OBSERVED=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.status.observedGeneration}' 2>/dev/null || echo "")
-            CURRENT_HASH=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.status.currentPodHash}' 2>/dev/null || echo "")
-            STABLE_RS=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.status.stableRS}' 2>/dev/null || echo "")
-            PAUSE_REASONS=$(kubectl get rollout catalogo -n catalogo \
-              -o jsonpath='{.status.pauseConditions[*].reason}' 2>/dev/null || echo "")
-
-            echo "Attempt $i/120: generation=$GENERATION observed=$OBSERVED current=$CURRENT_HASH stable=$STABLE_RS pause=$PAUSE_REASONS"
-
-            if [[ -n "$GENERATION" && "$GENERATION" == "$OBSERVED" && -n "$CURRENT_HASH" ]]; then
-              if [[ "$CURRENT_HASH" == "$STABLE_RS" ]]; then
-                echo "✅ Pod template sem mudança: nenhum preview a promover"
-                break
-              fi
-              # BlueGreenPause só entra quando o ReplicaSet de preview está disponível.
-              if [[ " $PAUSE_REASONS " == *" BlueGreenPause "* ]]; then
-                echo "✅ Preview $CURRENT_HASH disponível e pausado em BlueGreenPause"
-                break
-              fi
-            fi
-
-            if [ "$i" -eq 120 ]; then
-              echo "❌ Timeout esperando o preview do Rollout"
-              kubectl argo rollouts get rollout catalogo -n catalogo || true
-              exit 1
-            fi
-            sleep 5
-          done
-
-          kubectl argo rollouts get rollout catalogo -n catalogo
-
-      - name: Set up port forward to preview service
-        if: steps.check-k8s-only.outputs.promote == 'true'
-        run: |
-          kubectl port-forward -n catalogo service/catalogo-preview 8080:80 &
-          PORT_FORWARD_PID=$!
-          echo "PORT_FORWARD_PID=$PORT_FORWARD_PID" >> $GITHUB_ENV
-
-          for i in {1..60}; do
-            if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
-              echo "Port-forward is ready!"
-              break
-            fi
-            if [ $i -eq 60 ]; then
-              echo "Port-forward failed to become ready"
-              kill $PORT_FORWARD_PID 2>/dev/null || true
-              exit 1
-            fi
-            echo "Attempt $i/60: Waiting for port-forward..."
-            sleep 3
-          done
-
-      - name: Health check on preview
-        if: steps.check-k8s-only.outputs.promote == 'true'
-        run: |
-          echo "Running health check against preview service..."
-          RESPONSE=$(curl -sf http://localhost:8080/health)
-          echo "Response: $RESPONSE"
-
-          READY=$(curl -sf http://localhost:8080/ready || echo "fail")
-          echo "Ready: $READY"
-
-          if echo "$READY" | grep -q "fail"; then
-            echo "❌ Readiness check failed"
-            exit 1
-          fi
-
-          echo "✅ Health checks passed"
-
-      - name: Clean up port forward
-        if: steps.check-k8s-only.outputs.promote == 'true' && always()
-        run: kill $PORT_FORWARD_PID 2>/dev/null || true
-
+      # O histórico de deploy consulta este nome; dispatch não conta como deploy de código.
       - name: Promote to active
         if: steps.check-k8s-only.outputs.promote == 'true' && success()
-        run: |
-          echo "✅ Health check passed! Promoting to active..."
-          kubectl argo rollouts promote catalogo -n catalogo
-          kubectl argo rollouts status catalogo -n catalogo --timeout=5m
-
-      - name: Rollback on failure
-        if: steps.check-k8s-only.outputs.promote == 'true' && failure()
-        run: |
-          echo "❌ Health check failed! Aborting rollout..."
-          kubectl argo rollouts abort catalogo -n catalogo || true
-          echo "Rollout aborted. Active service unchanged."
+        timeout-minutes: 17
+        env:
+          DEPLOY_K8S_ONLY: ${{ steps.check-k8s-only.outputs.k8s_only }}
+        run: python3 -B -m scripts.promote_staging deploy
 
       - name: Create deployment summary
         if: always() && steps.check-k8s-only.outputs.promote == 'true'
@@ -380,11 +234,10 @@ jobs:
           if [ "${{ job.status }}" = "success" ]; then
             echo "### ✅ Deploy bem-sucedido" >> $GITHUB_STEP_SUMMARY
             echo "- Health check passou" >> $GITHUB_STEP_SUMMARY
-            echo "- Blue-green promovido para ativo" >> $GITHUB_STEP_SUMMARY
+            echo "- Revisão BlueGreen verificada como ativa" >> $GITHUB_STEP_SUMMARY
           else
             echo "### ❌ Deploy falhou" >> $GITHUB_STEP_SUMMARY
-            echo "- Health check falhou" >> $GITHUB_STEP_SUMMARY
-            echo "- Rollout abortado — serviço ativo inalterado" >> $GITHUB_STEP_SUMMARY
+            echo "- Deploy não confirmado; veja a etapa com falha" >> $GITHUB_STEP_SUMMARY
           fi
 
       - name: Send Discord notification
@@ -406,12 +259,12 @@ jobs:
             STATUS_EMOJI="✅"
             STATUS_TEXT="Succeeded"
             COLOR="3066993"
-            DESCRIPTION="Health check passou. Blue-green promovido para ativo."
+            DESCRIPTION="Health check passou. Revisão BlueGreen ativa."
           else
             STATUS_EMOJI="❌"
             STATUS_TEXT="Failed"
             COLOR="15158332"
-            DESCRIPTION="Health check falhou. Rollout abortado. Serviço ativo inalterado."
+            DESCRIPTION="Deploy não confirmado. Consulte a etapa com falha."
           fi
 
           DISCORD_PAYLOAD=$(cat <<EOF
@@ -434,3 +287,54 @@ jobs:
           )
 
           curl -s -H "Content-Type: application/json" -d "$DISCORD_PAYLOAD" "${DISCORD_WEBHOOK}?thread_id=1465648387566338140"
+
+  promote-reload:
+    name: Validate & Promote Reloader Preview
+    # Dispatch exige acesso de escrita ao workflow (GitHub App: Actions write).
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'prefeitura-rio/app-catalogo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      EXPECTED_PREVIEW_HASH: ${{ inputs.expected_preview_hash }}
+    steps:
+      - name: Validate staging dispatch
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+        run: |
+          if [[ ! "$EXPECTED_PREVIEW_HASH" =~ ^[a-z0-9]{1,63}$ || "$GCP_PROJECT_ID" != rj-superapp-staging ]]; then
+            echo 'Dispatch inválido: hash obrigatório e projeto restrito a staging.' >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: rj-superapp-staging
+
+      - name: Install gke-gcloud-auth-plugin
+        run: gcloud components install gke-gcloud-auth-plugin
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v3
+        with:
+          version: latest
+
+      - name: Configure kubectl for staging GKE
+        run: gcloud container clusters get-credentials --dns-endpoint application --region=us-central1 --project=rj-superapp-staging
+
+      - name: Promote reload to active
+        run: python3 -B -m scripts.promote_staging reload
