@@ -92,7 +92,7 @@ func (s *RecommendationService) Recommend(
 	}
 
 	ranked := s.rankCandidates(candidates, recommendationAudience{profile: profile}, req)
-	ranked = s.applyJourneyBoosts(ctx, ranked)
+	ranked = s.applyJourneyBoosts(ctx, ranked, ranked)
 
 	resp := &models.RecommendationResponse{
 		Items:        ranked[:min(req.Limit, len(ranked))],
@@ -124,8 +124,12 @@ func (s *RecommendationService) RecommendAnonymous(
 		return nil, fmt.Errorf("recommendation anonymous: %w", err)
 	}
 
-	ranked := s.rankCandidates(candidates, recommendationAudience{hint: hint}, req)
-	ranked = s.applyJourneyBoosts(ctx, ranked)
+	journeySeeds := s.rankCandidates(candidates, recommendationAudience{}, req)
+	ranked := journeySeeds
+	if hint.value != "" {
+		ranked = s.rankCandidates(candidates, recommendationAudience{hint: hint}, req)
+	}
+	ranked = s.applyJourneyBoosts(ctx, ranked, journeySeeds)
 
 	resp := &models.RecommendationResponse{
 		Items:        ranked[:min(req.Limit, len(ranked))],
@@ -138,18 +142,18 @@ func (s *RecommendationService) RecommendAnonymous(
 }
 
 // applyJourneyBoosts aplica o boost de jornadas do cidadão aos itens já rankeados.
-// Pega os top-5 pelo score, consulta vizinhos de jornada e adiciona boost nos itens
-// que já estão na lista. Re-ordena após o boost.
-func (s *RecommendationService) applyJourneyBoosts(ctx context.Context, ranked []*models.RankedItem) []*models.RankedItem {
+// Usa os cinco primeiros de seeds; nas recomendações anônimas, seeds não inclui
+// o hint, para que a dica não altere o bônus de jornada de nenhum item.
+func (s *RecommendationService) applyJourneyBoosts(ctx context.Context, ranked, seeds []*models.RankedItem) []*models.RankedItem {
 	if len(ranked) == 0 {
 		return ranked
 	}
 
 	// Extrai IDs dos top-5 para consultar jornadas
-	topN := min(5, len(ranked))
+	topN := min(5, len(seeds))
 	fromIDs := make([]string, topN)
 	for i := 0; i < topN; i++ {
-		fromIDs[i] = ranked[i].ID
+		fromIDs[i] = seeds[i].ID
 	}
 
 	boosts, err := s.itemRepo.GetJourneyBoosts(ctx, fromIDs)
