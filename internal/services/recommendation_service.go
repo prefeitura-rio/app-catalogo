@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,39 @@ type RecommendationService struct {
 	weights    models.ScoringWeights
 	authTTL    time.Duration
 	clusterTTL time.Duration
+}
+
+type recommendationAudience struct {
+	profile *models.CitizenProfile
+	hint    anonymousClusterHint
+}
+
+type anonymousClusterHint struct {
+	value    string
+	ageRange bool
+}
+
+// Além de faixas fechadas (25-34), o catálogo usa rótulos como 60+ e menor-18.
+var ageRangeHintPattern = regexp.MustCompile(`^([0-9]{1,3}-[0-9]{1,3}|[0-9]{1,3}\+|menor-[0-9]{1,3})$`)
+
+func parseAnonymousClusterHint(raw string) anonymousClusterHint {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	return anonymousClusterHint{value: value, ageRange: ageRangeHintPattern.MatchString(value)}
+}
+
+func (h anonymousClusterHint) scores(bairros, faixas []string) (float64, float64) {
+	const neutralLocation, neutralAge = 0.7, 0.8
+	if h.value == "" {
+		return neutralLocation, neutralAge
+	}
+	matches := func(label string) bool { return strings.EqualFold(h.value, strings.TrimSpace(label)) }
+	if h.ageRange && slices.ContainsFunc(faixas, matches) {
+		return neutralLocation, 1.0
+	}
+	if !h.ageRange && slices.ContainsFunc(bairros, matches) {
+		return 1.0, neutralAge
+	}
+	return neutralLocation, neutralAge
 }
 
 func NewRecommendationService(
@@ -57,7 +91,7 @@ func (s *RecommendationService) Recommend(
 		return nil, fmt.Errorf("recommendation: %w", err)
 	}
 
-	ranked := s.rankCandidates(candidates, profile, req)
+	ranked := s.rankCandidates(candidates, recommendationAudience{profile: profile}, req)
 	ranked = s.applyJourneyBoosts(ctx, ranked)
 
 	resp := &models.RecommendationResponse{
@@ -77,7 +111,8 @@ func (s *RecommendationService) RecommendAnonymous(
 ) (*models.RecommendationResponse, error) {
 	req.Normalize()
 
-	cacheKey := s.clusterCacheKey(req)
+	hint := parseAnonymousClusterHint(req.ClusterHint)
+	cacheKey := s.clusterCacheKey(req, hint)
 
 	var cached models.RecommendationResponse
 	if err := s.cache.Get(ctx, cacheKey, &cached); err == nil {
@@ -89,7 +124,7 @@ func (s *RecommendationService) RecommendAnonymous(
 		return nil, fmt.Errorf("recommendation anonymous: %w", err)
 	}
 
-	ranked := s.rankCandidates(candidates, nil, req)
+	ranked := s.rankCandidates(candidates, recommendationAudience{hint: hint}, req)
 	ranked = s.applyJourneyBoosts(ctx, ranked)
 
 	resp := &models.RecommendationResponse{
@@ -140,7 +175,7 @@ func (s *RecommendationService) applyJourneyBoosts(ctx context.Context, ranked [
 // rankCandidates calcula o score de cada item e ordena decrescentemente.
 func (s *RecommendationService) rankCandidates(
 	items []*models.CatalogItem,
-	profile *models.CitizenProfile,
+	audience recommendationAudience,
 	req *models.RecommendationRequest,
 ) []*models.RankedItem {
 	typeWeights := models.TypeWeightsByContext[req.Context]
@@ -150,7 +185,7 @@ func (s *RecommendationService) rankCandidates(
 
 	ranked := make([]*models.RankedItem, 0, len(items))
 	for _, item := range items {
-		score, breakdown := s.scoreItem(item, profile, typeWeights)
+		score, breakdown := s.scoreItem(item, audience, typeWeights)
 		ranked = append(ranked, &models.RankedItem{
 			ID:             item.ID.String(),
 			Type:           item.Type,
@@ -174,24 +209,22 @@ func (s *RecommendationService) rankCandidates(
 	return ranked
 }
 
-// scoreItem calcula o score de um item vs o perfil do cidadão.
+// scoreItem calcula o score de um item para um perfil ou uma recomendação anônima.
 // score ∈ [0, 1]. Dimensões e pesos conforme models.ScoringWeights.
 func (s *RecommendationService) scoreItem(
 	item *models.CatalogItem,
-	profile *models.CitizenProfile,
+	audience recommendationAudience,
 	typeWeights map[models.ItemType]float64,
 ) (float64, map[string]float64) {
 	ta, _ := item.ParseTargetAudience()
 
 	var escolaridadeScore, rendaScore, locScore, acessibilidadeScore, faixaEtariaScore, tipoScore float64
 
-	if profile == nil {
-		// Sem perfil: scores neutros
+	if profile := audience.profile; profile == nil {
 		escolaridadeScore = 0.7
 		rendaScore = 0.8
-		locScore = 0.7
+		locScore, faixaEtariaScore = audience.hint.scores(item.Bairros, ta.FaixaEtaria)
 		acessibilidadeScore = 1.0
-		faixaEtariaScore = 0.8
 	} else {
 		// Escolaridade
 		escolaridadeScore = matchStringSlice(profile.Escolaridade, ta.Escolaridade, 0.7)
@@ -315,12 +348,13 @@ func (s *RecommendationService) authCacheKey(cpfHash string, req *models.Recomme
 	return fmt.Sprintf("catalogo:rec:auth:%x", h[:8])
 }
 
-func (s *RecommendationService) clusterCacheKey(req *models.RecommendationRequest) string {
+func (s *RecommendationService) clusterCacheKey(req *models.RecommendationRequest, hint anonymousClusterHint) string {
 	typeStrs := make([]string, len(req.Types))
 	for i, t := range req.Types {
 		typeStrs[i] = string(t)
 	}
-	raw := fmt.Sprintf("rec:anon:%s:%s:%s:%d", req.ClusterHint, strings.Join(typeStrs, ","), req.Context, req.Limit)
+	raw := fmt.Sprintf("rec:anon:%s:%s:%s:%d", hint.value, strings.Join(typeStrs, ","), req.Context, req.Limit)
 	h := sha256.Sum256([]byte(raw))
-	return fmt.Sprintf("catalogo:rec:anon:%x", h[:8])
+	// Não reutiliza respostas que foram calculadas ignorando o hint.
+	return fmt.Sprintf("catalogo:rec:anon:v2:%x", h[:8])
 }
