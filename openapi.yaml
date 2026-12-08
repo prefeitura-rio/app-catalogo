@@ -599,13 +599,22 @@ paths:
     get:
       tags: [Catálogo]
       summary: Detalhe de item (público)
-      description: Retorna todos os campos de um item do catálogo sem autenticação.
+      description: |
+        Retorna, sem autenticação, somente os campos públicos de um item ativo e vigente.
+        Não inclui `source_data`, `target_audience` nem `source_updated_at`.
       security: []
       parameters:
         - $ref: "#/components/parameters/catalogId"
       responses:
         "200":
-          $ref: "#/components/responses/CatalogItemResponse"
+          description: Detalhe público de um item do catálogo
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/X-Request-ID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublicCatalogItem"
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
@@ -1615,6 +1624,60 @@ components:
           type: string
           format: date-time
           description: Última atualização no catálogo (RFC 3339)
+
+    PublicCatalogItem:
+      type: object
+      additionalProperties: false
+      required: [id, external_id, source, type, title, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        external_id:
+          type: string
+          description: ID na fonte de origem
+        source:
+          $ref: "#/components/schemas/ItemSource"
+        type:
+          $ref: "#/components/schemas/ItemType"
+        title:
+          type: string
+        description:
+          type: string
+        short_desc:
+          type: string
+        organization:
+          type: string
+        url:
+          type: string
+        image_url:
+          type: string
+        bairros:
+          type: array
+          items:
+            type: string
+        modalidade:
+          type: string
+        status:
+          $ref: "#/components/schemas/ItemStatus"
+        tags:
+          type: array
+          items:
+            type: string
+        valid_from:
+          type: string
+          format: date-time
+          description: Início da vigência; omitido quando não definido.
+        valid_until:
+          type: string
+          format: date-time
+          description: Fim da vigência; omitido quando não definido.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
 
     TargetAudienceData:
       type: object
