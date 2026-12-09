@@ -347,3 +347,197 @@ func TestSearch_FiltroTema(t *testing.T) {
 		})
 	}
 }
+
+// DEV-1034: canal_atendimento lê os canais habilitados do serviço (source_data),
+// só restringe serviços e não usa mais a modalidade derivada.
+func TestBuildFilterClauses_CanalAtendimento(t *testing.T) {
+	sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{CanalAtendimento: "  Presencial "}}, 3)
+	for _, want := range []string{
+		"(ci.type <> 'service' OR (",
+		"ci.source_data->'channels'",
+		"c->'enabled' = 'true'::jsonb",
+		"lower(unaccent(btrim(c->>'type'))) = lower(unaccent($3))",
+		"lower(unaccent(btrim(c->>'channelType'))) = lower(unaccent($3))",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("cláusula sem %q:\n%s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "ci.modalidade") {
+		t.Errorf("canal_atendimento não pode mais comparar com a modalidade derivada:\n%s", sql)
+	}
+	if fmt.Sprint(args) != fmt.Sprint([]interface{}{"Presencial"}) {
+		t.Errorf("args = %v, want [Presencial]", args)
+	}
+	if next != 4 {
+		t.Errorf("next = %d, want 4 (o mesmo $3 serve às duas comparações)", next)
+	}
+
+	// Vazio e só espaços não acrescentam cláusula.
+	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
+	for _, canal := range []string{"", "   "} {
+		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{CanalAtendimento: canal}}, 1)
+		if sql != base || len(args) != len(baseArgs) || next != baseNext {
+			t.Errorf("canal_atendimento=%q alterou o WHERE: %q %v", canal, sql, args)
+		}
+	}
+
+	// modalidade segue sendo a condição própria dela, sem misturar com o canal.
+	sql, _, _ = buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Modalidade: "hibrido"}}, 1)
+	if !strings.Contains(sql, "ci.modalidade ILIKE $1") || strings.Contains(sql, "channels") {
+		t.Errorf("modalidade mudou: %s", sql)
+	}
+}
+
+// DEV-1034: o SQL do canal roda de verdade contra o Postgres: um serviço com os
+// dois canais aparece em presencial e em digital, só canal habilitado conta,
+// telefone casa o subtipo (channelType) do canal digital, e os outros tipos nunca
+// são restringidos.
+func TestSearch_FiltroCanalAtendimento(t *testing.T) {
+	pool := testCatalogPool(t)
+	itemRepo := NewCatalogItemRepository(pool)
+	searchRepo := NewSearchRepository(pool)
+	ctx := context.Background()
+
+	token := fmt.Sprintf("orgcanal%d", time.Now().UnixNano())
+	mk := func(ext string, typ models.ItemType, src models.ItemSource, modalidade, sourceData string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     token + "-" + ext,
+			Source:         src,
+			Type:           typ,
+			Title:          "Item " + ext + " " + token,
+			Organization:   token,
+			Modalidade:     modalidade,
+			Status:         models.StatusActive,
+			Tags:           []string{},
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(sourceData),
+		}
+	}
+	items := []*models.CatalogItem{
+		// Híbrido: a modalidade derivada é "hibrido", mas tem os dois canais.
+		mk("hibrido", models.TypeService, models.SourceSalesForce, "hibrido",
+			`{"channels":[{"type":"Presencial","enabled":true},{"type":"Digital","channelType":"Site","enabled":true}]}`),
+		mk("presencial", models.TypeService, models.SourceSalesForce, "presencial",
+			`{"channels":[{"type":"Presencial","enabled":true}]}`),
+		mk("digital-site", models.TypeService, models.SourceSalesForce, "digital",
+			`{"channels":[{"type":"Digital","channelType":"Site","enabled":true}]}`),
+		mk("telefone", models.TypeService, models.SourceSalesForce, "digital",
+			`{"channels":[{"type":"Digital","channelType":"Telefone","enabled":true},{"type":"Digital","channelType":"E-mail","enabled":true}]}`),
+		// O canal digital está desabilitado: a modalidade derivada conta, o canal não.
+		mk("digital-desabilitado", models.TypeService, models.SourceSalesForce, "hibrido",
+			`{"channels":[{"type":"Presencial","enabled":true},{"type":"Digital","channelType":"E-mail","enabled":false}]}`),
+		mk("so-desabilitado", models.TypeService, models.SourceSalesForce, "digital",
+			`{"channels":[{"type":"Digital","channelType":"Telefone","enabled":false}]}`),
+		mk("sem-canais", models.TypeService, models.SourceSalesForce, "", `{}`),
+		mk("canais-vazios", models.TypeService, models.SourceSalesForce, "", `{"channels":[]}`),
+		// Dado malformado do upstream não derruba a busca nem casa.
+		mk("canais-nao-lista", models.TypeService, models.SourceSalesForce, "", `{"channels":"presencial"}`),
+		mk("canais-malformados", models.TypeService, models.SourceSalesForce, "",
+			`{"channels":[null,3,"presencial",{"type":null,"enabled":true},{"type":"Presencial","enabled":"true"},{"type":"Presencial"}]}`),
+		mk("curso-1", models.TypeCourse, models.SourceCourses, "presencial", `{}`),
+		mk("curso-2", models.TypeCourse, models.SourceCourses, "online", `{}`),
+		mk("vaga", models.TypeJob, models.SourceJobs, "", `{}`),
+		mk("mei", models.TypeMEIOpportunity, models.SourceMEI, "", `{}`),
+	}
+	exts := make([]string, len(items))
+	for i, it := range items {
+		exts[i] = it.ExternalID
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`, exts)
+	})
+	if _, err := itemRepo.UpsertBatch(ctx, items); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	service := []models.ItemType{models.TypeService}
+	course := []models.ItemType{models.TypeCourse}
+	job := []models.ItemType{models.TypeJob}
+	mei := []models.ItemType{models.TypeMEIOpportunity}
+	allServices := []string{
+		"canais-malformados", "canais-nao-lista", "canais-vazios", "digital-desabilitado", "digital-site",
+		"hibrido", "presencial", "sem-canais", "so-desabilitado", "telefone",
+	}
+	cases := []struct {
+		name    string
+		types   []models.ItemType
+		filters models.SearchFilters
+		want    []string
+	}{
+		{"presencial inclui o híbrido", service, models.SearchFilters{CanalAtendimento: "presencial"},
+			[]string{"digital-desabilitado", "hibrido", "presencial"}},
+		{"digital inclui o híbrido e não o que só tem canal digital desabilitado", service, models.SearchFilters{CanalAtendimento: "digital"},
+			[]string{"digital-site", "hibrido", "telefone"}},
+		{"caixa e espaços", service, models.SearchFilters{CanalAtendimento: "  PRESENCIAL "},
+			[]string{"digital-desabilitado", "hibrido", "presencial"}},
+		{"acento no valor enviado", service, models.SearchFilters{CanalAtendimento: "Digitál"},
+			[]string{"digital-site", "hibrido", "telefone"}},
+		{"telefone casa o channelType habilitado, não o desabilitado", service,
+			models.SearchFilters{CanalAtendimento: "telefone"}, []string{"telefone"}},
+		{"subtipo site", service, models.SearchFilters{CanalAtendimento: "site"}, []string{"digital-site", "hibrido"}},
+		{"subtipo e-mail habilitado", service, models.SearchFilters{CanalAtendimento: "e-mail"}, []string{"telefone"}},
+		{"hibrido não é um canal", service, models.SearchFilters{CanalAtendimento: "hibrido"}, nil},
+		{"canal inexistente", service, models.SearchFilters{CanalAtendimento: "VALOR-INEXISTENTE-XYZ"}, nil},
+		{"só espaços não filtra", service, models.SearchFilters{CanalAtendimento: "   "}, allServices},
+		{"curso não é restringido", course, models.SearchFilters{CanalAtendimento: "presencial"}, []string{"curso-1", "curso-2"}},
+		{"curso não é restringido pelo digital", course, models.SearchFilters{CanalAtendimento: "digital"}, []string{"curso-1", "curso-2"}},
+		{"curso não é restringido por canal inexistente", course, models.SearchFilters{CanalAtendimento: "VALOR-INEXISTENTE-XYZ"},
+			[]string{"curso-1", "curso-2"}},
+		{"vaga não é restringida", job, models.SearchFilters{CanalAtendimento: "telefone"}, []string{"vaga"}},
+		{"oportunidade MEI não é restringida", mei, models.SearchFilters{CanalAtendimento: "telefone"}, []string{"mei"}},
+		{"sem types, só os serviços são restringidos", nil, models.SearchFilters{CanalAtendimento: "presencial"},
+			[]string{"curso-1", "curso-2", "digital-desabilitado", "hibrido", "mei", "presencial", "vaga"}},
+		{"sem types, canal inexistente tira só os serviços", nil, models.SearchFilters{CanalAtendimento: "VALOR-INEXISTENTE-XYZ"},
+			[]string{"curso-1", "curso-2", "mei", "vaga"}},
+		// modalidade segue sendo a derivada dos canais e não muda com este filtro.
+		{"modalidade hibrido segue derivada", service, models.SearchFilters{Modalidade: "hibrido"},
+			[]string{"digital-desabilitado", "hibrido"}},
+		{"canal e modalidade combinam", service, models.SearchFilters{CanalAtendimento: "digital", Modalidade: "hibrido"},
+			[]string{"hibrido"}},
+	}
+	// /api/public/search usa a busca híbrida, que repete o WHERE nas CTEs fts e sem.
+	queryVec := testVectorLiteral(1, 0)
+	searchers := map[string]func(req *models.SearchRequest) ([]*SearchResult, int, error){
+		"fts": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.Search(ctx, req)
+		},
+		"híbrida": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybrid(ctx, req, queryVec)
+		},
+		"hyde": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybridWithHyDE(ctx, req, queryVec, queryVec)
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, search := range searchers {
+				// A híbrida precisa de texto de busca; a FTS roda também sem ele.
+				qs := []string{token}
+				if name == "fts" {
+					qs = []string{"", token}
+				}
+				for _, q := range qs {
+					f := tc.filters
+					f.Orgao = token
+					results, total, err := search(&models.SearchRequest{
+						Q: q, Types: tc.types, Filters: f, Page: 1, PerPage: 50,
+					})
+					if err != nil {
+						t.Fatalf("%s (q=%q): %v", name, q, err)
+					}
+					var got []string
+					for _, r := range results {
+						got = append(got, strings.TrimPrefix(r.Item.ExternalID, token+"-"))
+					}
+					sort.Strings(got)
+					if fmt.Sprint(got) != fmt.Sprint(tc.want) || total != len(tc.want) {
+						t.Fatalf("%s (q=%q): got %v (total %d), want %v", name, q, got, total, tc.want)
+					}
+				}
+			}
+		})
+	}
+}
