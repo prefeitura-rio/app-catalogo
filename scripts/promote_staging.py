@@ -61,15 +61,17 @@ class ProbePod:
     container_id: str
 
 
-def ready_pod(data: JSONObject, revision: Revision, owner: ReplicaSet) -> ProbePod | None:
-    if (field(data, "metadata", "labels", HASH_LABEL) != revision.current
+def probe_pod(data: JSONObject, owner: ReplicaSet, *, require_ready: bool) -> ProbePod | None:
+    if (field(data, "metadata", "labels", HASH_LABEL) != field(owner.template, "metadata", "labels", HASH_LABEL)
         or not controlled_by(data, "ReplicaSet", owner.uid)
         or field(data, "metadata", "deletionTimestamp") is not None
         or field(data, "status", "phase") != "Running"):
         return None
     conditions = field(data, "status", "conditions")
-    if not isinstance(conditions, list) or not any(
-        field(item, "type") == "Ready" and field(item, "status") == "True" for item in conditions
+    if require_ready and (
+        not isinstance(conditions, list) or not any(
+            field(item, "type") == "Ready" and field(item, "status") == "True" for item in conditions
+        )
     ):
         return None
     containers = field(data, "status", "containerStatuses")
@@ -77,7 +79,7 @@ def ready_pod(data: JSONObject, revision: Revision, owner: ReplicaSet) -> ProbeP
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", name) or not uid or not isinstance(containers, list):
         return None
     for item in containers:
-        if field(item, "name") == NAME and field(item, "ready") is True:
+        if field(item, "name") == NAME and (not require_ready or field(item, "ready") is True):
             container_id = text(item, "containerID")
             if container_id:
                 return ProbePod(name, uid, container_id)
@@ -135,11 +137,37 @@ def read_rs(revision: Revision, revision_hash: str) -> ReplicaSet:
     return replica_set(get("rs", f"{NAME}-{revision_hash}"), revision_hash, revision.uid)
 
 
-def precondition(before: Rollout) -> Rollout:
-    current = candidate(get(*ROLLOUT))
+def precondition(before: Rollout, *, allow_unready: bool = False) -> Rollout:
+    current = candidate(get(*ROLLOUT), allow_unready=allow_unready)
     if current is None or current.revision != before.revision:
         raise Refused("A revisão/pausa mudou durante os checks; nenhuma ação aplicada.")
     return current
+
+
+def select_pod(revision: Revision, preview: ReplicaSet, *, require_ready: bool) -> ProbePod:
+    pods = field(get("pods", "-l", f"{HASH_LABEL}={revision.current}"), "items")
+    if isinstance(pods, list):
+        for item in pods:
+            if isinstance(item, dict) and (pod := probe_pod(item, preview, require_ready=require_ready)) is not None:
+                return pod
+    raise Refused("Nenhum pod apto pertence ao ReplicaSet que será testado.")
+
+
+def smoke(rollout: Rollout, preview: ReplicaSet, *, reload: bool) -> ProbePod:
+    revision = rollout.revision
+    unready_deploy = not reload and revision.current != revision.stable and not revision.pause
+    pod = select_pod(revision, preview, require_ready=not unready_deploy)
+    try:
+        with port_forward(pod) as url:
+            check_http(url)
+    except ProbeFailed:
+        if (not reload and revision.current != revision.stable
+            and probe_pod(get("pod", pod.name), preview, require_ready=False) == pod
+            and read_rs(revision, revision.current) == preview):
+            current = precondition(rollout, allow_unready=unready_deploy)
+            patch_status(current.version, abort=True)
+        raise
+    return pod
 
 
 def verify_and_promote(rollout: Rollout, *, reload: bool) -> None:
@@ -149,26 +177,14 @@ def verify_and_promote(rollout: Rollout, *, reload: bool) -> None:
     if stable is not None:
         validate_reload(rollout, stable, preview)
 
-    pods = field(get("pods", "-l", f"{HASH_LABEL}={revision.current}"), "items")
-    if not isinstance(pods, list):
-        raise Refused("Resposta de Pods inválida.")
-    targets = (ready_pod(item, revision, preview) for item in pods if isinstance(item, dict))
-    pod = next((target for target in targets if target is not None), None)
-    if pod is None:
-        raise Refused("Nenhum pod pronto pertence ao ReplicaSet que será testado.")
-    try:
-        with port_forward(pod) as url:
-            check_http(url)
-    except ProbeFailed:
-        if not reload and revision.pause and read_rs(revision, revision.current) == preview:
-            patch_status(precondition(rollout).version, abort=True)
-        raise
-
-    if (ready_pod(get("pod", pod.name), revision, preview) != pod
-        or read_rs(revision, revision.current) != preview
-        or (stable is not None and read_rs(revision, revision.stable) != stable)):
-        raise Refused("O pod ou o ReplicaSet mudou durante os checks; nenhuma ação aplicada.")
+    pod = smoke(rollout, preview, reload=reload)
+    if revision.current != revision.stable and not revision.pause:
+        raise Refused("Preview do deploy ainda não entrou em BlueGreenPause.")
     current = precondition(rollout)
+    if (probe_pod(get("pod", pod.name), preview, require_ready=True) != pod
+        or (stable is not None and read_rs(revision, revision.stable) != stable)
+        or read_rs(revision, revision.current) != preview):
+        raise Refused("O pod ou o ReplicaSet mudou durante os checks; nenhuma ação aplicada.")
     if not revision.pause:
         print(f"Revisão {revision.current} já ativa; /health e /ready OK.")
         return
@@ -204,14 +220,17 @@ def run(args: list[str]) -> None:
             if k8s_only not in ("true", "false") or (k8s_only == "false" and not DIGEST.fullmatch(digest)):
                 raise Refused("Deploy sem modo ou digest esperado válido.")
             deadline = time.monotonic() + 600
-            while time.monotonic() < deadline:
-                rollout = candidate(get(*ROLLOUT))
+            while True:
+                timed_out = time.monotonic() >= deadline
+                rollout = candidate(get(*ROLLOUT), allow_unready=timed_out)
                 if rollout is not None and (k8s_only == "true" or any(
                     name == NAME and group == "containers" and image.endswith(f"@{digest}")
                     for group, name, image in images(rollout.template)
                 )):
                     verify_and_promote(rollout, reload=False)
                     return
+                if timed_out:
+                    break
                 time.sleep(5)
             raise Refused("O Rollout não observou a revisão esperada do deploy a tempo.")
         case _:

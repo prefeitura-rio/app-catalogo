@@ -4,6 +4,7 @@ from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import threading
+from types import SimpleNamespace
 from typing import final
 import unittest
 from unittest.mock import patch
@@ -72,6 +73,7 @@ class Scenario:
         self.http_failure = ""
         self.http_status = 503
         self.replace_preview = False
+        self.replace_replicaset = False
         self.stale_patch = False
         self.unavailable = False
 
@@ -143,6 +145,8 @@ class Scenario:
                 self.mapping(self.rollout, "metadata").update(resourceVersion="43")
                 if self.replace_preview:
                     self.mapping(self.rollout, "status").update(currentPodHash="68b5f84766")
+                if self.replace_replicaset:
+                    self.mapping(self.preview, "metadata").update(uid="replacement-rs")
 
     def run(self, expected: str = PREVIEW, *, mode: str = "reload") -> None:
         env = {"EXPECTED_PREVIEW_HASH": expected, "DEPLOY_K8S_ONLY": "false", "DIGEST": "sha256:" + "a" * 64}
@@ -209,6 +213,14 @@ class TestStagingReload(unittest.TestCase):
         self.assertEqual(scenario.requests, ["/health", "/ready"])
         self.assertEqual(scenario.patches, [])
 
+    def test_replicaset_recreated_during_smoke_never_writes_even_with_same_hash(self) -> None:
+        scenario = Scenario()
+        scenario.replace_replicaset = True
+        with self.assertRaises(Refused):
+            scenario.run()
+        self.assertEqual(scenario.requests, ["/health", "/ready"])
+        self.assertEqual(scenario.patches, [])
+
     def test_conflict_at_patch_keeps_stable_and_never_retries(self) -> None:
         scenario = Scenario()
         scenario.stale_patch = True
@@ -260,3 +272,21 @@ class TestStagingReload(unittest.TestCase):
                     scenario.run(mode="deploy")
                 self.assertEqual(scenario.active, STABLE)
                 self.assertEqual(len(scenario.patches), 0 if replaced else 1)
+
+    def test_normal_deploy_can_abort_owned_preview_that_never_entered_pause(self) -> None:
+        scenario = Scenario()
+        scenario.http_failure = "/ready"
+        status = scenario.mapping(scenario.rollout, "status")
+        del status["pauseConditions"]
+        status.update(controllerPause=False, phase="Progressing")
+        scenario.mapping(scenario.pod, "status").update(
+            conditions=[{"type": "Ready", "status": "False"}],
+            containerStatuses=[{"name": "catalogo", "ready": False, "containerID": "containerd://preview"}],
+        )
+        clock = iter((0.0, 601.0))
+        with patch.object(promotion, "time", SimpleNamespace(monotonic=lambda: next(clock))):
+            with self.assertRaises(promotion.ProbeFailed):
+                scenario.run(mode="deploy")
+        self.assertEqual(scenario.requests, ["/health", "/ready"])
+        self.assertIs(status["abort"], True)
+        self.assertEqual(scenario.active, STABLE)

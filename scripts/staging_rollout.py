@@ -51,7 +51,7 @@ class Rollout:
     template: JSONObject
 
 
-def candidate(data: JSONObject) -> Rollout | None:
+def candidate(data: JSONObject, *, allow_unready: bool = False) -> Rollout | None:
     if (field(data, "spec", "strategy", "blueGreen", "autoPromotionEnabled") is not False
         or field(data, "spec", "strategy", "blueGreen", "activeService") != NAME
         or field(data, "spec", "strategy", "blueGreen", "previewService") != f"{NAME}-preview"
@@ -85,13 +85,15 @@ def candidate(data: JSONObject) -> Rollout | None:
     if current == stable:
         if pauses or field(data, "status", "phase") != "Healthy":
             return None
-    else:
+    elif pauses:
         if not isinstance(pauses, list) or len(pauses) != 1:
             return None
         pause = text(pauses[0], "startTime")
         if (not pause or field(pauses[0], "reason") != "BlueGreenPause"
             or field(data, "status", "controllerPause") is not True):
             return None
+    elif not allow_unready or field(data, "status", "controllerPause") is True:
+        return None
     return Rollout(Revision(uid, generation, current, stable, pause, canonical(template)), version, template)
 
 
