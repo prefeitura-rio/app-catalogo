@@ -305,8 +305,8 @@ jobs:
         env:
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
         run: |
-          if [[ ! "$EXPECTED_PREVIEW_HASH" =~ ^[a-z0-9]{1,63}$ || "$GCP_PROJECT_ID" != rj-superapp-staging ]]; then
-            echo 'Dispatch inválido: hash obrigatório e projeto restrito a staging.' >&2
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$EXPECTED_PREVIEW_HASH" =~ ^[a-z0-9]{1,63}$ || "$GCP_PROJECT_ID" != rj-superapp-staging ]]; then
+            echo 'Dispatch inválido: esperado main, hash de preview e projeto de staging.' >&2
             exit 1
           fi
 
