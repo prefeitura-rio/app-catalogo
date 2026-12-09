@@ -144,27 +144,28 @@ def precondition(before: Rollout, *, allow_unready: bool = False) -> Rollout:
     return current
 
 
-def select_pod(revision: Revision, preview: ReplicaSet, *, require_ready: bool) -> ProbePod:
+def select_pod(revision: Revision, preview: ReplicaSet, *, allow_unready: bool) -> ProbePod:
     pods = field(get("pods", "-l", f"{HASH_LABEL}={revision.current}"), "items")
     if isinstance(pods, list):
-        for item in pods:
-            if isinstance(item, dict) and (pod := probe_pod(item, preview, require_ready=require_ready)) is not None:
-                return pod
+        for require_ready in ((True, False) if allow_unready else (True,)):
+            for item in pods:
+                if isinstance(item, dict) and (pod := probe_pod(item, preview, require_ready=require_ready)) is not None:
+                    return pod
     raise Refused("Nenhum pod apto pertence ao ReplicaSet que será testado.")
 
 
 def smoke(rollout: Rollout, preview: ReplicaSet, *, reload: bool) -> ProbePod:
     revision = rollout.revision
-    unready_deploy = not reload and revision.current != revision.stable and not revision.pause
-    pod = select_pod(revision, preview, require_ready=not unready_deploy)
+    is_deploy_preview = not reload and revision.current != revision.stable
+    pod = select_pod(revision, preview, allow_unready=is_deploy_preview)
     try:
         with port_forward(pod) as url:
             check_http(url)
     except ProbeFailed:
-        if (not reload and revision.current != revision.stable
+        if (is_deploy_preview
             and probe_pod(get("pod", pod.name), preview, require_ready=False) == pod
             and read_rs(revision, revision.current) == preview):
-            current = precondition(rollout, allow_unready=unready_deploy)
+            current = precondition(rollout, allow_unready=not revision.pause)
             patch_status(current.version, abort=True)
         raise
     return pod

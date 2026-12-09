@@ -290,3 +290,15 @@ class TestStagingReload(unittest.TestCase):
         self.assertEqual(scenario.requests, ["/health", "/ready"])
         self.assertIs(status["abort"], True)
         self.assertEqual(scenario.active, STABLE)
+
+    def test_paused_preview_loses_readiness_only_normal_deploy_can_abort(self) -> None:
+        for mode in ("deploy", "reload"):
+            with self.subTest(mode=mode):
+                scenario = Scenario()
+                scenario.http_failure = "/ready"
+                scenario.mapping(scenario.pod, "status")["conditions"] = [{"type": "Ready", "status": "False"}]
+                with self.assertRaises(Refused):
+                    scenario.run(mode=mode)
+                status = scenario.mapping(scenario.rollout, "status")
+                self.assertIs(status.get("abort", False), mode == "deploy")
+                self.assertEqual(scenario.active, STABLE)
