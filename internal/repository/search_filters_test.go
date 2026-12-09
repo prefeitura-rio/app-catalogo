@@ -180,3 +180,170 @@ func TestSearch_FiltrosDeCursoEVaga(t *testing.T) {
 		})
 	}
 }
+
+// DEV-1033: tema só restringe serviços e compara com o tema da Carta (slug ou
+// nome), nunca com as tags.
+func TestBuildFilterClauses_Tema(t *testing.T) {
+	sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Tema: "  Saúde "}}, 3)
+	for _, want := range []string{
+		"(ci.type <> 'service' OR (",
+		"ci.theme_slug = lower(unaccent($3))",
+		"lower(unaccent(btrim(ci.source_data->>'themeName'))) = lower(unaccent($3))",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("cláusula sem %q:\n%s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "ci.tags") {
+		t.Errorf("tema não pode mais comparar com as tags:\n%s", sql)
+	}
+	if fmt.Sprint(args) != fmt.Sprint([]interface{}{"Saúde"}) {
+		t.Errorf("args = %v, want [Saúde]", args)
+	}
+	if next != 4 {
+		t.Errorf("next = %d, want 4 (o mesmo $3 serve às duas comparações)", next)
+	}
+
+	// Vazio e só espaços não acrescentam cláusula.
+	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
+	for _, tema := range []string{"", "   "} {
+		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Tema: tema}}, 1)
+		if sql != base || len(args) != len(baseArgs) || next != baseNext {
+			t.Errorf("tema=%q alterou o WHERE: %q %v", tema, sql, args)
+		}
+	}
+}
+
+// DEV-1033: o SQL do tema roda de verdade contra o Postgres: o slug do tema (o
+// que /api/public/themes e metadata.themeSlug expõem) e o nome dele, sem
+// diferenciar caixa nem acento, filtram serviços; tag de custo, subtema ou
+// sigla não; e os outros tipos nunca são restringidos.
+func TestSearch_FiltroTema(t *testing.T) {
+	pool := testCatalogPool(t)
+	itemRepo := NewCatalogItemRepository(pool)
+	searchRepo := NewSearchRepository(pool)
+	ctx := context.Background()
+
+	token := fmt.Sprintf("orgtema%d", time.Now().UnixNano())
+	mk := func(ext string, typ models.ItemType, src models.ItemSource, themeSlug, sourceData string, tags ...string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     token + "-" + ext,
+			Source:         src,
+			Type:           typ,
+			Title:          "Item " + ext + " " + token,
+			Organization:   token,
+			Status:         models.StatusActive,
+			Tags:           tags,
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(sourceData),
+			ThemeSlug:      themeSlug,
+		}
+	}
+	items := []*models.CatalogItem{
+		mk("saude-1", models.TypeService, models.SourceSalesForce, "saude",
+			`{"themeSlug":"saude","themeName":"Saúde"}`, "Saúde", "Vacinação", "Gratuito", "SMS"),
+		mk("saude-2", models.TypeService, models.SourceSalesForce, "saude",
+			`{"themeSlug":"saude","themeName":"Saúde"}`, "Saúde", "Consultas", "R$ 10,00"),
+		mk("educacao", models.TypeService, models.SourceSalesForce, "educacao",
+			`{"themeSlug":"educacao","themeName":"Educação"}`, "Educação", "Matrícula", "Gratuito", "SME"),
+		mk("meio-ambiente", models.TypeService, models.SourceSalesForce, "meio-ambiente",
+			`{"themeSlug":"meio-ambiente","themeName":"Meio Ambiente"}`, "Meio Ambiente", "Poda", "Gratuito"),
+		// Tributos tem a tag Saúde e o subtema IPTU só como texto: não é do tema Saúde.
+		mk("tributos", models.TypeService, models.SourceSalesForce, "tributos",
+			`{"themeSlug":"tributos","themeName":"Tributos"}`, "Tributos", "IPTU", "Gratuito", "Saúde"),
+		// Serviço sem tema na Carta nunca casa um tema, nem por tag.
+		mk("sem-tema", models.TypeService, models.SourceSalesForce, "", `{}`, "Saúde", "IPTU"),
+		mk("curso-1", models.TypeCourse, models.SourceCourses, "", `{}`, "Saúde"),
+		mk("curso-2", models.TypeCourse, models.SourceCourses, "", `{}`),
+		mk("vaga", models.TypeJob, models.SourceJobs, "", `{}`),
+		mk("mei", models.TypeMEIOpportunity, models.SourceMEI, "", `{}`),
+	}
+	exts := make([]string, len(items))
+	for i, it := range items {
+		exts[i] = it.ExternalID
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`, exts)
+	})
+	if _, err := itemRepo.UpsertBatch(ctx, items); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	service := []models.ItemType{models.TypeService}
+	course := []models.ItemType{models.TypeCourse}
+	job := []models.ItemType{models.TypeJob}
+	mei := []models.ItemType{models.TypeMEIOpportunity}
+	allServices := []string{"educacao", "meio-ambiente", "saude-1", "saude-2", "sem-tema", "tributos"}
+	cases := []struct {
+		name  string
+		types []models.ItemType
+		tema  string
+		want  []string
+	}{
+		{"slug do tema", service, "saude", []string{"saude-1", "saude-2"}},
+		{"slug com hífen", service, "meio-ambiente", []string{"meio-ambiente"}},
+		{"slug em maiúsculas", service, "SAUDE", []string{"saude-1", "saude-2"}},
+		{"slug com espaços nas pontas", service, "  educacao ", []string{"educacao"}},
+		{"nome com acento", service, "Saúde", []string{"saude-1", "saude-2"}},
+		{"nome sem acento", service, "educacao", []string{"educacao"}},
+		{"nome com acento e caixa baixa", service, "saúde", []string{"saude-1", "saude-2"}},
+		{"nome com espaço", service, "Meio Ambiente", []string{"meio-ambiente"}},
+		{"nome do tema em maiúsculas", service, "EDUCAÇÃO", []string{"educacao"}},
+		{"subtema (tag) não é tema", service, "IPTU", nil},
+		{"custo (tag) não é tema", service, "Gratuito", nil},
+		{"sigla (tag) não é tema", service, "SMS", nil},
+		{"tema inexistente", service, "VALOR-INEXISTENTE-XYZ", nil},
+		{"tema só com espaços não filtra", service, "   ", allServices},
+		{"curso não é restringido pelo slug", course, "saude", []string{"curso-1", "curso-2"}},
+		{"curso não é restringido por tema inexistente", course, "VALOR-INEXISTENTE-XYZ", []string{"curso-1", "curso-2"}},
+		{"vaga não é restringida", job, "saude", []string{"vaga"}},
+		{"oportunidade MEI não é restringida", mei, "saude", []string{"mei"}},
+		{"sem types, só os serviços são restringidos", nil, "saude",
+			[]string{"curso-1", "curso-2", "mei", "saude-1", "saude-2", "vaga"}},
+		{"sem types, tema inexistente tira só os serviços", nil, "VALOR-INEXISTENTE-XYZ",
+			[]string{"curso-1", "curso-2", "mei", "vaga"}},
+	}
+	// /api/public/search usa a busca híbrida, que repete o WHERE nas CTEs fts e sem.
+	queryVec := testVectorLiteral(1, 0)
+	searchers := map[string]func(req *models.SearchRequest) ([]*SearchResult, int, error){
+		"fts": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.Search(ctx, req)
+		},
+		"híbrida": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybrid(ctx, req, queryVec)
+		},
+		"hyde": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybridWithHyDE(ctx, req, queryVec, queryVec)
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, search := range searchers {
+				// A híbrida precisa de texto de busca; a FTS roda também sem ele.
+				qs := []string{token}
+				if name == "fts" {
+					qs = []string{"", token}
+				}
+				for _, q := range qs {
+					results, total, err := search(&models.SearchRequest{
+						Q: q, Types: tc.types, Filters: models.SearchFilters{Orgao: token, Tema: tc.tema},
+						Page: 1, PerPage: 50,
+					})
+					if err != nil {
+						t.Fatalf("%s (q=%q): %v", name, q, err)
+					}
+					var got []string
+					for _, r := range results {
+						got = append(got, strings.TrimPrefix(r.Item.ExternalID, token+"-"))
+					}
+					sort.Strings(got)
+					if fmt.Sprint(got) != fmt.Sprint(tc.want) || total != len(tc.want) {
+						t.Fatalf("%s (q=%q): got %v (total %d), want %v", name, q, got, total, tc.want)
+					}
+				}
+			}
+		})
+	}
+}

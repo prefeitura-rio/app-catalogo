@@ -1110,7 +1110,7 @@ components:
       required: false
       schema:
         type: string
-      description: "[service] Tema do serviço (ex: `saude`, `educacao`, `habitacao`)"
+      description: "[service] Tema da Carta de Serviços: o slug do tema (ex: `saude`, `educacao`, `imoveis`; o mesmo de `GET /api/public/themes` e de `metadata.themeSlug`) ou o nome dele (ex: `Saúde`), sem diferenciar maiúsculas e acentos. Subtema, custo e sigla do órgão não são tema. Só restringe serviços: cursos, vagas e oportunidades MEI não são filtrados."
 
     filterSegmento:
       name: segmento

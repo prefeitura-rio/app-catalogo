@@ -136,9 +136,14 @@ func buildFilterClauses(req *models.SearchRequest, startIdx int) (string, []inte
 		args = append(args, "%"+req.Filters.Modalidade+"%")
 		idx++
 	}
-	if req.Filters.Tema != "" {
-		clauses = append(clauses, fmt.Sprintf("$%d = ANY(ci.tags)", idx))
-		args = append(args, req.Filters.Tema)
+	// O tema é o da Carta (catalog_items.theme_slug, o que /api/public/themes e
+	// metadata.themeSlug expõem), não uma tag: as tags misturam tema, subtema,
+	// custo e sigla do órgão. Aceita o slug ou o nome do tema, sem diferenciar
+	// maiúsculas nem acentos, e só restringe serviços (DEV-1033).
+	if tema := strings.TrimSpace(req.Filters.Tema); tema != "" {
+		clauses = append(clauses, onlyForType(models.TypeService, fmt.Sprintf(
+			"ci.theme_slug = lower(unaccent($%[1]d)) OR lower(unaccent(btrim(ci.source_data->>'themeName'))) = lower(unaccent($%[1]d))", idx)))
+		args = append(args, tema)
 		idx++
 	}
 	if req.Filters.CanalAtendimento != "" {
