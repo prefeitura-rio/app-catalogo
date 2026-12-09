@@ -47,7 +47,7 @@ func NewSearchHandler(searchSvc *services.SearchService, citizenSvc *services.Ci
 // @Param        pcd                query  bool      false  "[job] Apenas vagas exclusivas para PCD"
 // @Param        faixa_salarial     query  string    false  "[job] Faixa salarial em salários mínimos (R$ 1.621): ate-2sm, 2-4sm, acima-4sm; outro valor → 400"
 // @Param        canal_atendimento  query  string    false  "[service] Canal: presencial, digital, telefone"
-// @Param        tema               query  string    false  "[service] Tema do serviço"
+// @Param        tema               query  string    false  "[service] Tema da Carta de Serviços: slug (saude, educacao, imoveis; o de /api/public/themes) ou nome do tema, sem diferenciar maiúsculas e acentos. Só restringe serviços"
 // @Param        segmento           query  string    false  "[mei_opportunity] Segmento do negócio"
 // @Success      200                {object}  models.SearchResponse
 // @Failure      400                {object}  map[string]string

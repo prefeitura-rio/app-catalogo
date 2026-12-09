@@ -55,7 +55,8 @@ type SearchFilters struct {
 	PCD               *bool  `json:"pcd"`
 	FaixaSalarial     string `json:"faixa_salarial"`
 
-	// Serviços (Carta)
+	// Serviços (Carta). Tema é o slug ou o nome do tema da Carta, sem diferenciar
+	// maiúsculas e acentos, e só restringe serviços (DEV-1033).
 	CanalAtendimento string `json:"canal_atendimento"`
 	Tema             string `json:"tema"`
 

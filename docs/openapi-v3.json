@@ -449,7 +449,7 @@
             }
           },
           {
-            "description": "[service] Tema do serviço",
+            "description": "[service] Tema da Carta de Serviços: slug (saude, educacao, imoveis; o de /api/public/themes) ou nome do tema, sem diferenciar maiúsculas e acentos. Só restringe serviços",
             "name": "tema",
             "in": "query",
             "schema": {
@@ -1394,7 +1394,7 @@
             }
           },
           {
-            "description": "[service] Tema do serviço",
+            "description": "[service] Tema da Carta de Serviços: slug (saude, educacao, imoveis; o de /api/public/themes) ou nome do tema, sem diferenciar maiúsculas e acentos. Só restringe serviços",
             "name": "tema",
             "in": "query",
             "schema": {
