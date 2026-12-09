@@ -13,11 +13,14 @@ jobs:
   staging-promotion:
     name: Staging Rollout Promotion Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
       - run: python3 -B -m unittest scripts.test_promote_staging -v
+      - name: Promote a ConfigMap reload in an isolated cluster
+        run: bash scripts/test-staging-reload.sh
 
   build:
     name: Build & Vet
