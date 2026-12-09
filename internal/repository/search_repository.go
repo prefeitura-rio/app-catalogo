@@ -86,6 +86,19 @@ const acessibilidadeExclusivoPCD = "exclusivo_pcd"
 // jobSalaryExpr lê valor_vaga sem quebrar a query quando o valor não é número.
 const jobSalaryExpr = "(CASE WHEN jsonb_typeof(ci.source_data->'valor_vaga') = 'number' THEN (ci.source_data->'valor_vaga')::float8 END)"
 
+// serviceChannelCond (fmt: o índice do parâmetro) é verdadeira quando o serviço
+// tem um canal habilitado cujo tipo ou subtipo é o valor do parâmetro. channels
+// que não é lista (dado malformado do upstream) conta como sem canais, e só o
+// literal true habilita o canal: nem ausente, nem texto.
+const serviceChannelCond = `EXISTS (
+			SELECT 1
+			FROM jsonb_array_elements(CASE WHEN jsonb_typeof(ci.source_data->'channels') = 'array'
+				THEN ci.source_data->'channels' ELSE '[]'::jsonb END) AS ch(c)
+			WHERE c->'enabled' = 'true'::jsonb
+				AND (lower(unaccent(btrim(c->>'type'))) = lower(unaccent($%[1]d))
+					OR lower(unaccent(btrim(c->>'channelType'))) = lower(unaccent($%[1]d)))
+		)`
+
 // onlyForType aplica cond só aos itens do tipo t; os demais tipos passam.
 func onlyForType(t models.ItemType, cond string) string {
 	return fmt.Sprintf("(ci.type <> '%s' OR (%s))", t, cond)
@@ -146,9 +159,14 @@ func buildFilterClauses(req *models.SearchRequest, startIdx int) (string, []inte
 		args = append(args, tema)
 		idx++
 	}
-	if req.Filters.CanalAtendimento != "" {
-		clauses = append(clauses, fmt.Sprintf("ci.modalidade ILIKE $%d", idx))
-		args = append(args, "%"+req.Filters.CanalAtendimento+"%")
+	// O canal é lido dos canais habilitados do serviço (source_data->'channels'),
+	// não da modalidade, que é um valor único derivado deles e esconde o serviço
+	// que tem os dois canais. Compara o tipo (Presencial, Digital) ou o subtipo
+	// (Telefone, WhatsApp, E-mail, Site) do canal, sem diferenciar maiúsculas nem
+	// acentos, e só restringe serviços (DEV-1034).
+	if canal := strings.TrimSpace(req.Filters.CanalAtendimento); canal != "" {
+		clauses = append(clauses, onlyForType(models.TypeService, fmt.Sprintf(serviceChannelCond, idx)))
+		args = append(args, canal)
 		idx++
 	}
 	if req.Filters.Segmento != "" {

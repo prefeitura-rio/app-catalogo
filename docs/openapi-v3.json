@@ -441,7 +441,7 @@
             }
           },
           {
-            "description": "[service] Canal: presencial, digital, telefone",
+            "description": "[service] Canal de atendimento habilitado do serviço: tipo (presencial, digital) ou subtipo do canal digital (telefone, whatsapp, e-mail, site), sem diferenciar maiúsculas e acentos; hibrido não é canal (use modalidade). Só restringe serviços",
             "name": "canal_atendimento",
             "in": "query",
             "schema": {
@@ -1386,7 +1386,7 @@
             }
           },
           {
-            "description": "[service] Canal: presencial, digital, telefone",
+            "description": "[service] Canal de atendimento habilitado do serviço: tipo (presencial, digital) ou subtipo do canal digital (telefone, whatsapp, e-mail, site), sem diferenciar maiúsculas e acentos; hibrido não é canal (use modalidade). Só restringe serviços",
             "name": "canal_atendimento",
             "in": "query",
             "schema": {

@@ -1102,7 +1102,7 @@ components:
       required: false
       schema:
         type: string
-      description: "[service] Canal de atendimento (ex: `presencial`, `digital`, `telefone`)"
+      description: "[service] Canal de atendimento do serviço: o tipo do canal (`presencial`, `digital`) ou o subtipo dele (`telefone`, `whatsapp`, `e-mail`, `site`), sem diferenciar maiúsculas e acentos. Lê os canais habilitados do serviço (`channels[].type` e `channels[].channelType` do `source_data`), não a `modalidade`: um serviço com canal presencial e canal digital aparece em `presencial` e em `digital`, e canal desabilitado não conta. `hibrido` não é canal (use `modalidade=hibrido`). Só restringe serviços: cursos, vagas e oportunidades MEI não são filtrados."
 
     filterTema:
       name: tema

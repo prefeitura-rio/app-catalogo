@@ -56,7 +56,10 @@ type SearchFilters struct {
 	FaixaSalarial     string `json:"faixa_salarial"`
 
 	// Serviços (Carta). Tema é o slug ou o nome do tema da Carta, sem diferenciar
-	// maiúsculas e acentos, e só restringe serviços (DEV-1033).
+	// maiúsculas e acentos, e só restringe serviços (DEV-1033). CanalAtendimento
+	// é o tipo (presencial, digital) ou o subtipo (telefone, whatsapp, e-mail,
+	// site) de um canal habilitado do serviço, lido dos canais e não da
+	// modalidade derivada, e também só restringe serviços (DEV-1034).
 	CanalAtendimento string `json:"canal_atendimento"`
 	Tema             string `json:"tema"`
 
