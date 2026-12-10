@@ -78,7 +78,7 @@ var (
 		usedFields: []string{
 			"id", "title", "description", "target_audience", "organization",
 			"modalidade", "turno", "theme", "categorias[].nome", "link_inscricao",
-			"cover_image", "has_certificate", "is_visible", "status",
+			"cover_image", "has_certificate", "gratuito", "is_visible", "status",
 			"data_limite_inscricoes", "updated_at",
 		},
 		undocumented: []string{"categorias[].nome"},
@@ -457,6 +457,14 @@ func decodedFieldMismatches[T any](endpoint contractEndpoint, body []byte, decod
 	return mismatches
 }
 
+// optionalBoolText devolve o booleano como texto, ou vazio quando o campo não veio.
+func optionalBoolText(value *bool) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.FormatBool(*value)
+}
+
 var courseExtractors = map[string]fieldExtractor[Course]{
 	"id":                     text(func(c Course) string { return string(c.ID) }),
 	"title":                  text(func(c Course) string { return c.Title }),
@@ -469,6 +477,7 @@ var courseExtractors = map[string]fieldExtractor[Course]{
 	"link_inscricao":         text(func(c Course) string { return c.URL }),
 	"cover_image":            text(func(c Course) string { return c.ImageURL }),
 	"has_certificate":        text(func(c Course) string { return strconv.FormatBool(c.HasCertificate) }),
+	"gratuito":               text(func(c Course) string { return optionalBoolText(c.Gratuito) }),
 	"is_visible":             text(func(c Course) string { return strconv.FormatBool(c.IsVisible) }),
 	"status":                 text(func(c Course) string { return c.Status }),
 	"data_limite_inscricoes": timestamp(func(c Course) *time.Time { return c.DataLimiteInscr }),
@@ -693,6 +702,16 @@ func TestContrato_MudancaIncompativelFalha(t *testing.T) {
 		requireContractError(t, checkContract(loadContractSpec(t, appGoAPIContract), coursesContract, body), `campo "title"`)
 		courses, _ := decodeCoursesFixture(t, body)
 		requireMismatch(t, decodedFieldMismatches(coursesContract, body, courses, courseExtractors), "title")
+	})
+
+	t.Run("gratuito removido da resposta de cursos", func(t *testing.T) {
+		t.Parallel()
+		body := mutateFixture(t, coursesContract, func(item map[string]any) {
+			delete(item, "gratuito")
+		})
+		requireContractError(t, checkContract(loadContractSpec(t, appGoAPIContract), coursesContract, body), `campo "gratuito"`)
+		courses, _ := decodeCoursesFixture(t, body)
+		requireMismatch(t, decodedFieldMismatches(coursesContract, body, courses, courseExtractors), "gratuito")
 	})
 
 	t.Run("campo removido da resposta de vagas", func(t *testing.T) {
