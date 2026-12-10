@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -356,6 +358,20 @@ func meiIsIndexable(m clients.MEIOpportunity) bool {
 	}
 }
 
+// courseBairros devolve os bairros distintos dos locais do curso, na ordem em que
+// aparecem, sem valor vazio nem repetido. Curso sem local (remoto) fica sem bairro.
+func courseBairros(locations []clients.CourseLocation) []string {
+	bairros := make([]string, 0, len(locations))
+	for _, location := range locations {
+		bairro := strings.TrimSpace(location.Neighborhood)
+		if bairro == "" || slices.Contains(bairros, bairro) {
+			continue
+		}
+		bairros = append(bairros, bairro)
+	}
+	return bairros
+}
+
 func mapCourse(c clients.Course) *models.CatalogItem {
 	sourceData, _ := json.Marshal(c)
 	now := c.UpdatedAt
@@ -393,6 +409,7 @@ func mapCourse(c clients.Course) *models.CatalogItem {
 		URL:             c.URL,
 		ImageURL:        c.ImageURL,
 		Modalidade:      c.Modalidade,
+		Bairros:         courseBairros(c.Locations),
 		Status:          models.StatusActive,
 		Tags:            tags,
 		SourceData:      sourceData,

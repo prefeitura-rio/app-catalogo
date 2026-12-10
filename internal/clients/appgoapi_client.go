@@ -61,6 +61,12 @@ type CourseCategoria struct {
 	Nome string `json:"nome"`
 }
 
+// CourseLocation é um local de realização do curso (models.LocationClass no app-go-api).
+// O sync lê só o bairro, que vira catalog_items.bairros (DEV-1096).
+type CourseLocation struct {
+	Neighborhood string `json:"neighborhood"`
+}
+
 // Course representa um curso do app-go-api.
 // Estrutura real: GET /api/public/courses → {"data": {"courses": [...], "pagination": {...}}}
 //
@@ -68,6 +74,10 @@ type CourseCategoria struct {
 // o informa. É ponteiro para que a resposta sem o campo (fonte antiga) fique
 // desconhecida (nil) e nunca vire "pago": o sync grava o valor no source_data e
 // o filtro gratuito da busca lê dele (DEV-1095).
+//
+// Locations são os locais onde o curso presencial ocorre; curso remoto não tem
+// nenhum. O sync grava os bairros deles em bairros (DEV-1096). O OpenAPI do
+// app-go-api não declara o campo em models.Curso, mas a resposta o traz.
 type Course struct {
 	ID              flexString        `json:"id"`
 	Title           string            `json:"title"`
@@ -78,6 +88,7 @@ type Course struct {
 	Turno           string            `json:"turno"`
 	Theme           string            `json:"theme"`
 	Categorias      []CourseCategoria `json:"categorias"`
+	Locations       []CourseLocation  `json:"locations,omitempty"`
 	URL             string            `json:"link_inscricao"`
 	ImageURL        string            `json:"cover_image"`
 	CargaHoraria    int               `json:"carga_horaria"`

@@ -79,9 +79,11 @@ var (
 			"id", "title", "description", "target_audience", "organization",
 			"modalidade", "turno", "theme", "categorias[].nome", "link_inscricao",
 			"cover_image", "has_certificate", "gratuito", "is_visible", "status",
-			"data_limite_inscricoes", "updated_at",
+			"data_limite_inscricoes", "updated_at", "locations[].neighborhood",
 		},
-		undocumented: []string{"categorias[].nome"},
+		// locations existe na resposta (a fixture é real) mas models.Curso não o declara;
+		// models.LocationClass só descreve o local.
+		undocumented: []string{"categorias[].nome", "locations[].neighborhood"},
 	}
 	jobsContract = contractEndpoint{
 		name:       "app-go-api vagas",
@@ -489,6 +491,13 @@ var courseExtractors = map[string]fieldExtractor[Course]{
 		}
 		return strings.Join(names, ",")
 	}),
+	"locations[].neighborhood": text(func(c Course) string {
+		names := make([]string, len(c.Locations))
+		for index, local := range c.Locations {
+			names[index] = local.Neighborhood
+		}
+		return strings.Join(names, ",")
+	}),
 }
 
 var jobExtractors = map[string]fieldExtractor[Job]{
@@ -712,6 +721,20 @@ func TestContrato_MudancaIncompativelFalha(t *testing.T) {
 		requireContractError(t, checkContract(loadContractSpec(t, appGoAPIContract), coursesContract, body), `campo "gratuito"`)
 		courses, _ := decodeCoursesFixture(t, body)
 		requireMismatch(t, decodedFieldMismatches(coursesContract, body, courses, courseExtractors), "gratuito")
+	})
+
+	t.Run("bairro do local renomeado na resposta de cursos", func(t *testing.T) {
+		t.Parallel()
+		body := mutateFixture(t, coursesContract, func(item map[string]any) {
+			for _, local := range item["locations"].([]any) {
+				entry := local.(map[string]any)
+				entry["bairro"] = entry["neighborhood"]
+				delete(entry, "neighborhood")
+			}
+		})
+		requireContractError(t, checkContract(loadContractSpec(t, appGoAPIContract), coursesContract, body), `campo "locations[].neighborhood"`)
+		courses, _ := decodeCoursesFixture(t, body)
+		requireMismatch(t, decodedFieldMismatches(coursesContract, body, courses, courseExtractors), "locations[].neighborhood")
 	})
 
 	t.Run("campo removido da resposta de vagas", func(t *testing.T) {
