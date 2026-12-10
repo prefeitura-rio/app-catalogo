@@ -1,6 +1,9 @@
 package models
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestSearchRequest_Normalize(t *testing.T) {
 	cases := []struct {
@@ -136,5 +139,44 @@ func TestNormalizeTurno(t *testing.T) {
 		if got := NormalizeTurno(in); got != want {
 			t.Errorf("NormalizeTurno(%q) = %q; want %q", in, got, want)
 		}
+	}
+}
+
+// DEV-1097: os valores de modalidade do contrato alcançam o vocabulário de cada
+// fonte, sem diferenciar caixa nem acento do valor pedido.
+func TestModalidadeEquivalentes(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want []string
+		ok   bool
+	}{
+		{"presencial", []string{"presencial"}, true},
+		{"digital", []string{"digital", "remoto", "online", "livre_formacao_online"}, true},
+		{"hibrido", []string{"hibrido", "semipresencial"}, true},
+		{"  PRESENCIAL ", []string{"presencial"}, true},
+		{"Digital", []string{"digital", "remoto", "online", "livre_formacao_online"}, true},
+		{"Híbrido", []string{"hibrido", "semipresencial"}, true},
+		{"HÍBRIDO", []string{"hibrido", "semipresencial"}, true},
+		{"hi\u0301brido", []string{"hibrido", "semipresencial"}, true}, // acento decomposto (NFD)
+		// Fora do contrato: o filtro compara por substring com o gravado.
+		{"remoto", nil, false},
+		{"online", nil, false},
+		{"semipresencial", nil, false},
+		{"presenc", nil, false},
+		{"", nil, false},
+		{"   ", nil, false},
+	}
+	for _, tc := range cases {
+		got, ok := ModalidadeEquivalentes(tc.raw)
+		if ok != tc.ok || fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("ModalidadeEquivalentes(%q) = %v, %v; want %v, %v", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	// O resultado é uma cópia: quem o altera não muda as equivalências.
+	got, _ := ModalidadeEquivalentes("digital")
+	got[0] = "alterado"
+	if again, _ := ModalidadeEquivalentes("digital"); again[0] != "digital" {
+		t.Errorf("ModalidadeEquivalentes devolveu a tabela interna: %v", again)
 	}
 }

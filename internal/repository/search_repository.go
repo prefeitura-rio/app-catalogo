@@ -144,9 +144,20 @@ func buildFilterClauses(req *models.SearchRequest, startIdx int) (string, []inte
 		args = append(args, "%"+req.Filters.Orgao+"%")
 		idx++
 	}
-	if req.Filters.Modalidade != "" {
-		clauses = append(clauses, fmt.Sprintf("ci.modalidade ILIKE $%d", idx))
-		args = append(args, "%"+req.Filters.Modalidade+"%")
+	// Os valores do contrato (presencial, digital, hibrido) valem para os quatro
+	// tipos, cada fonte com o seu vocabulário: o filtro traduz o valor pedido para
+	// os valores gravados (models.ModalidadeEquivalentes), sem diferenciar caixa e
+	// acento e sem substring (Semipresencial não é presencial). Outro valor
+	// (remoto, online) continua casando por substring com o que está gravado
+	// (DEV-1097).
+	if modalidade := strings.TrimSpace(req.Filters.Modalidade); modalidade != "" {
+		if values, ok := models.ModalidadeEquivalentes(modalidade); ok {
+			clauses = append(clauses, fmt.Sprintf("lower(unaccent(btrim(ci.modalidade))) = ANY($%d::text[])", idx))
+			args = append(args, values)
+		} else {
+			clauses = append(clauses, fmt.Sprintf("ci.modalidade ILIKE $%d", idx))
+			args = append(args, "%"+modalidade+"%")
+		}
 		idx++
 	}
 	// O tema é o da Carta (catalog_items.theme_slug, o que /api/public/themes e

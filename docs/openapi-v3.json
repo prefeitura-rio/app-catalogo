@@ -369,7 +369,7 @@
             }
           },
           {
-            "description": "Modalidade: presencial, digital, hibrido",
+            "description": "Modalidade: presencial, digital ou hibrido, sem diferenciar maiúsculas e acentos. Vale para os quatro tipos e traduz para o vocabulário de cada fonte: digital = serviço digital, curso Remoto, ONLINE ou LIVRE_FORMACAO_ONLINE e vaga Remoto; hibrido = serviço híbrido, curso Semipresencial ou HIBRIDO e vaga Híbrido; presencial = serviço presencial, curso Presencial ou PRESENCIAL e vaga Presencial (Semipresencial não é presencial). Outro valor (como remoto ou online) casa por substring com a modalidade gravada. O campo modalidade da resposta não muda",
             "name": "modalidade",
             "in": "query",
             "schema": {
@@ -1314,7 +1314,7 @@
             }
           },
           {
-            "description": "Modalidade: presencial, digital, hibrido",
+            "description": "Modalidade: presencial, digital ou hibrido, sem diferenciar maiúsculas e acentos. Vale para os quatro tipos e traduz para o vocabulário de cada fonte: digital = serviço digital, curso Remoto, ONLINE ou LIVRE_FORMACAO_ONLINE e vaga Remoto; hibrido = serviço híbrido, curso Semipresencial ou HIBRIDO e vaga Híbrido; presencial = serviço presencial, curso Presencial ou PRESENCIAL e vaga Presencial (Semipresencial não é presencial). Outro valor (como remoto ou online) casa por substring com a modalidade gravada. O campo modalidade da resposta não muda",
             "name": "modalidade",
             "in": "query",
             "schema": {

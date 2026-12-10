@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // SearchRequest é o corpo da requisição de busca.
@@ -39,7 +42,9 @@ func (r *SearchRequest) Normalize() {
 // SearchFilters agrupa todos os filtros possíveis.
 // Filtros não aplicáveis ao tipo são ignorados.
 type SearchFilters struct {
-	// Comuns
+	// Comuns. Modalidade aceita presencial, digital e hibrido, que alcançam os
+	// quatro tipos pelas equivalências de ModalidadeEquivalentes (DEV-1097);
+	// outro valor casa por substring com o que está gravado.
 	Modalidade string `json:"modalidade"`
 	Bairro     string `json:"bairro"`
 	Orgao      string `json:"orgao"`
@@ -66,6 +71,43 @@ type SearchFilters struct {
 
 	// MEI
 	Segmento string `json:"segmento"`
+}
+
+// modalidadeEquivalentes traduz cada valor de modalidade do contrato
+// (openapi.yaml, filterModalidade) para os valores que as fontes gravam em
+// catalog_items.modalidade, já normalizados (minúsculas e sem acento). A Carta
+// deriva presencial, digital e hibrido dos canais do serviço; o app-go-api grava
+// Presencial, PRESENCIAL, Semipresencial, Remoto, ONLINE, HIBRIDO e
+// LIVRE_FORMACAO_ONLINE nos cursos (models.Modalidade) e o modelo_trabalho da
+// vaga (Presencial, Remoto, Híbrido). Semipresencial é híbrido, não presencial
+// (DEV-1097).
+var modalidadeEquivalentes = map[string][]string{
+	"presencial": {"presencial"},
+	"digital":    {"digital", "remoto", "online", "livre_formacao_online"},
+	"hibrido":    {"hibrido", "semipresencial"},
+}
+
+// foldText devolve s em minúsculas, sem acento e sem espaços nas pontas.
+func foldText(s string) string {
+	var b strings.Builder
+	for _, r := range norm.NFD.String(strings.TrimSpace(s)) {
+		if !unicode.Is(unicode.Mn, r) {
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
+}
+
+// ModalidadeEquivalentes devolve os valores gravados de modalidade (em minúsculas
+// e sem acento) que o valor pedido do contrato alcança, sem diferenciar caixa nem
+// acento do valor pedido. ok é false para um valor fora do contrato (como remoto
+// ou online), que o filtro compara por substring com o que está gravado.
+func ModalidadeEquivalentes(raw string) (values []string, ok bool) {
+	equivalentes, ok := modalidadeEquivalentes[foldText(raw)]
+	if !ok {
+		return nil, false
+	}
+	return append([]string(nil), equivalentes...), true
 }
 
 // SalarioMinimo é o salário mínimo nacional (R$) usado nas faixas de

@@ -515,8 +515,191 @@ func TestBuildFilterClauses_CanalAtendimento(t *testing.T) {
 
 	// modalidade segue sendo a condição própria dela, sem misturar com o canal.
 	sql, _, _ = buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Modalidade: "hibrido"}}, 1)
-	if !strings.Contains(sql, "ci.modalidade ILIKE $1") || strings.Contains(sql, "channels") {
+	if !strings.Contains(sql, "lower(unaccent(btrim(ci.modalidade))) = ANY($1::text[])") || strings.Contains(sql, "channels") {
 		t.Errorf("modalidade mudou: %s", sql)
+	}
+}
+
+// DEV-1097: os valores do contrato viram a lista dos valores gravados (sem
+// substring), e outro valor segue casando por substring com o gravado.
+func TestBuildFilterClauses_Modalidade(t *testing.T) {
+	cases := []struct {
+		name     string
+		valor    string
+		contains string
+		args     []interface{}
+	}{
+		{"presencial", "presencial", "lower(unaccent(btrim(ci.modalidade))) = ANY($2::text[])",
+			[]interface{}{[]string{"presencial"}}},
+		{"digital", "Digital", "lower(unaccent(btrim(ci.modalidade))) = ANY($2::text[])",
+			[]interface{}{[]string{"digital", "remoto", "online", "livre_formacao_online"}}},
+		{"hibrido com acento e espaços", "  Híbrido ", "lower(unaccent(btrim(ci.modalidade))) = ANY($2::text[])",
+			[]interface{}{[]string{"hibrido", "semipresencial"}}},
+		{"remoto segue por substring", "remoto", "ci.modalidade ILIKE $2", []interface{}{"%remoto%"}},
+		{"online segue por substring", " online", "ci.modalidade ILIKE $2", []interface{}{"%online%"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Modalidade: tc.valor}}, 2)
+			if !strings.Contains(sql, tc.contains) {
+				t.Errorf("cláusula sem %q:\n%s", tc.contains, sql)
+			}
+			if fmt.Sprint(args) != fmt.Sprint(tc.args) || next != 3 {
+				t.Errorf("args = %v (next %d), want %v (next 3)", args, next, tc.args)
+			}
+		})
+	}
+
+	// Vazio e só espaços não acrescentam cláusula.
+	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
+	for _, valor := range []string{"", "   "} {
+		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Modalidade: valor}}, 1)
+		if sql != base || len(args) != len(baseArgs) || next != baseNext {
+			t.Errorf("modalidade=%q alterou o WHERE: %q %v", valor, sql, args)
+		}
+	}
+}
+
+// DEV-1097: o SQL da modalidade roda de verdade contra o Postgres em todas as
+// buscas e os valores do contrato alcançam os quatro tipos: digital inclui o
+// curso remoto ou online e a vaga remota, hibrido inclui Semipresencial, HIBRIDO
+// e Híbrido (com acento), presencial não casa Semipresencial, e outro valor
+// continua casando por substring.
+func TestSearch_FiltroModalidade(t *testing.T) {
+	pool := testCatalogPool(t)
+	itemRepo := NewCatalogItemRepository(pool)
+	searchRepo := NewSearchRepository(pool)
+	ctx := context.Background()
+
+	token := fmt.Sprintf("orgmodalidade%d", time.Now().UnixNano())
+	mk := func(ext string, typ models.ItemType, src models.ItemSource, modalidade string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     token + "-" + ext,
+			Source:         src,
+			Type:           typ,
+			Title:          "Item " + ext + " " + token,
+			Organization:   token,
+			Modalidade:     modalidade,
+			Status:         models.StatusActive,
+			Tags:           []string{},
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(`{}`),
+		}
+	}
+	items := []*models.CatalogItem{
+		// Carta: a modalidade derivada dos canais.
+		mk("servico-presencial", models.TypeService, models.SourceSalesForce, "presencial"),
+		mk("servico-digital", models.TypeService, models.SourceSalesForce, "digital"),
+		mk("servico-hibrido", models.TypeService, models.SourceSalesForce, "hibrido"),
+		mk("servico-sem-canais", models.TypeService, models.SourceSalesForce, ""),
+		// Cursos: o enum do app-go-api, como ele grava.
+		mk("curso-presencial", models.TypeCourse, models.SourceCourses, "Presencial"),
+		mk("curso-presencial-maiusculo", models.TypeCourse, models.SourceCourses, "PRESENCIAL"),
+		mk("curso-semipresencial", models.TypeCourse, models.SourceCourses, "Semipresencial"),
+		mk("curso-remoto", models.TypeCourse, models.SourceCourses, "Remoto"),
+		mk("curso-online", models.TypeCourse, models.SourceCourses, "ONLINE"),
+		mk("curso-hibrido", models.TypeCourse, models.SourceCourses, "HIBRIDO"),
+		mk("curso-livre-online", models.TypeCourse, models.SourceCourses, "LIVRE_FORMACAO_ONLINE"),
+		// Vagas: o modelo_trabalho.descricao.
+		mk("vaga-presencial", models.TypeJob, models.SourceJobs, "Presencial"),
+		mk("vaga-remota", models.TypeJob, models.SourceJobs, "Remoto"),
+		mk("vaga-hibrida", models.TypeJob, models.SourceJobs, "Híbrido"),
+		mk("mei", models.TypeMEIOpportunity, models.SourceMEI, ""),
+	}
+	exts := make([]string, len(items))
+	for i, it := range items {
+		exts[i] = it.ExternalID
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`, exts)
+	})
+	if _, err := itemRepo.UpsertBatch(ctx, items); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	course := []models.ItemType{models.TypeCourse}
+	job := []models.ItemType{models.TypeJob}
+	digital := []string{
+		"curso-livre-online", "curso-online", "curso-remoto", "servico-digital", "vaga-remota",
+	}
+	hibrido := []string{"curso-hibrido", "curso-semipresencial", "servico-hibrido", "vaga-hibrida"}
+	presencial := []string{
+		"curso-presencial", "curso-presencial-maiusculo", "servico-presencial", "vaga-presencial",
+	}
+	cases := []struct {
+		name    string
+		types   []models.ItemType
+		filters models.SearchFilters
+		want    []string
+	}{
+		{"digital alcança os quatro tipos de fonte com vocabulário próprio", nil, models.SearchFilters{Modalidade: "digital"}, digital},
+		{"hibrido alcança Semipresencial, HIBRIDO e Híbrido", nil, models.SearchFilters{Modalidade: "hibrido"}, hibrido},
+		{"presencial não casa Semipresencial", nil, models.SearchFilters{Modalidade: "presencial"}, presencial},
+		{"digital só nos cursos", course, models.SearchFilters{Modalidade: "digital"},
+			[]string{"curso-livre-online", "curso-online", "curso-remoto"}},
+		{"presencial só nos cursos", course, models.SearchFilters{Modalidade: "presencial"},
+			[]string{"curso-presencial", "curso-presencial-maiusculo"}},
+		{"hibrido só nos cursos", course, models.SearchFilters{Modalidade: "hibrido"},
+			[]string{"curso-hibrido", "curso-semipresencial"}},
+		{"digital nas vagas", job, models.SearchFilters{Modalidade: "digital"}, []string{"vaga-remota"}},
+		{"hibrido nas vagas, com acento gravado", job, models.SearchFilters{Modalidade: "hibrido"}, []string{"vaga-hibrida"}},
+		{"presencial nas vagas", job, models.SearchFilters{Modalidade: "presencial"}, []string{"vaga-presencial"}},
+		{"caixa e espaços", nil, models.SearchFilters{Modalidade: "  DIGITAL "}, digital},
+		{"acento no valor pedido", nil, models.SearchFilters{Modalidade: "Híbrido"}, hibrido},
+		{"remoto segue por substring", nil, models.SearchFilters{Modalidade: "remoto"}, []string{"curso-remoto", "vaga-remota"}},
+		{"online segue por substring", nil, models.SearchFilters{Modalidade: "online"}, []string{"curso-livre-online", "curso-online"}},
+		{"semipresencial segue por substring", nil, models.SearchFilters{Modalidade: "semipresencial"}, []string{"curso-semipresencial"}},
+		{"valor inexistente", nil, models.SearchFilters{Modalidade: "VALOR-INEXISTENTE-XYZ"}, nil},
+		{"só espaços não filtra", course, models.SearchFilters{Modalidade: "   "},
+			[]string{
+				"curso-hibrido", "curso-livre-online", "curso-online", "curso-presencial",
+				"curso-presencial-maiusculo", "curso-remoto", "curso-semipresencial",
+			}},
+		{"combina com o canal", []models.ItemType{models.TypeService}, models.SearchFilters{Modalidade: "hibrido", CanalAtendimento: "digital"}, nil},
+	}
+	// /api/public/search usa a busca híbrida, que repete o WHERE nas CTEs fts e sem.
+	queryVec := testVectorLiteral(1, 0)
+	searchers := map[string]func(req *models.SearchRequest) ([]*SearchResult, int, error){
+		"fts": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.Search(ctx, req)
+		},
+		"híbrida": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybrid(ctx, req, queryVec)
+		},
+		"hyde": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybridWithHyDE(ctx, req, queryVec, queryVec)
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.filters
+			f.Orgao = token
+			for name, search := range searchers {
+				// A híbrida precisa de texto de busca; a FTS roda também sem ele.
+				qs := []string{token}
+				if name == "fts" {
+					qs = []string{"", token}
+				}
+				for _, q := range qs {
+					results, total, err := search(&models.SearchRequest{
+						Q: q, Types: tc.types, Filters: f, Page: 1, PerPage: 50,
+					})
+					if err != nil {
+						t.Fatalf("%s (q=%q): %v", name, q, err)
+					}
+					var got []string
+					for _, r := range results {
+						got = append(got, strings.TrimPrefix(r.Item.ExternalID, token+"-"))
+					}
+					sort.Strings(got)
+					if fmt.Sprint(got) != fmt.Sprint(tc.want) || total != len(tc.want) {
+						t.Fatalf("%s (q=%q): got %v (total %d), want %v", name, q, got, total, tc.want)
+					}
+				}
+			}
+		})
 	}
 }
 
