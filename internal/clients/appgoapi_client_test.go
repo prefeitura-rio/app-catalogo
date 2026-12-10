@@ -67,6 +67,48 @@ func TestAppGoAPIClient_GetCourses_UsesLimitQuery(t *testing.T) {
 	}
 }
 
+// DEV-1096: o client lê os locais do curso (locations[].neighborhood) para o sync
+// gravar os bairros; local sem bairro e curso sem locais decodificam sem erro.
+func TestAppGoAPIClient_GetCourses_LeLocaisDoCurso(t *testing.T) {
+	t.Parallel()
+
+	client := newTestAppGoAPIClient(t, withKeycloakToken(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"courses": []map[string]any{
+					{"id": 2865, "title": "Presencial", "locations": []map[string]any{
+						{"id": "a", "address": "Rua Exemplo, 1", "neighborhood": "Abolição", "neighborhood_zone": "Zona Norte"},
+						{"id": "b", "neighborhood": "Acari"},
+						{"id": "c", "neighborhood": nil},
+					}},
+					{"id": 3000, "title": "Remoto", "locations": nil},
+					{"id": 3001, "title": "Sem o campo"},
+				},
+				"pagination": map[string]any{"total": 3, "page": 1},
+			},
+		})
+	}))
+
+	courses, _, err := client.GetCourses(context.Background(), 1, time.Time{})
+	if err != nil {
+		t.Fatalf("GetCourses: %v", err)
+	}
+	if len(courses) != 3 {
+		t.Fatalf("len=%d, want 3", len(courses))
+	}
+	var got []string
+	for _, l := range courses[0].Locations {
+		got = append(got, l.Neighborhood)
+	}
+	if want := []string{"Abolição", "Acari", ""}; strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("locais do curso 2865 = %q, want %q", got, want)
+	}
+	if len(courses[1].Locations) != 0 || len(courses[2].Locations) != 0 {
+		t.Errorf("cursos sem locais devem decodificar vazios: %v / %v", courses[1].Locations, courses[2].Locations)
+	}
+}
+
 func TestAppGoAPIClient_GetJobs_UsesPageSizeAndActiveStatus(t *testing.T) {
 	t.Parallel()
 
