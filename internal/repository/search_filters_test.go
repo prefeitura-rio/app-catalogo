@@ -68,14 +68,145 @@ func TestBuildFilterClauses_FiltrosDeCursoEVaga(t *testing.T) {
 	if strings.Contains(sql, "faixa") {
 		t.Errorf("sql inesperado: %q", sql)
 	}
+}
 
-	// gratuito é aceito e não filtra (Decisão — DEV-575): a fonte não informa custo.
-	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
-	for _, g := range []bool{true, false} {
-		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Gratuito: boolPtr(g)}}, 1)
-		if sql != base || len(args) != len(baseArgs) || next != baseNext {
-			t.Errorf("gratuito=%v alterou o WHERE: %q %v", g, sql, args)
+// DEV-1095: gratuito compara com o gratuito que o app-go-api informa de cada
+// curso (source_data) e só restringe cursos. Sem o parâmetro não há cláusula.
+func TestBuildFilterClauses_Gratuito(t *testing.T) {
+	for _, tc := range []struct {
+		gratuito bool
+		want     string
+	}{
+		{true, "(ci.type <> 'course' OR (ci.source_data->>'gratuito' = 'true'))"},
+		{false, "(ci.type <> 'course' OR (ci.source_data->>'gratuito' = 'false'))"},
+	} {
+		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Gratuito: boolPtr(tc.gratuito)}}, 4)
+		if !strings.Contains(sql, tc.want) {
+			t.Errorf("gratuito=%v: cláusula sem %q:\n%s", tc.gratuito, tc.want, sql)
 		}
+		if len(args) != 0 || next != 4 {
+			t.Errorf("gratuito=%v não leva argumento: args=%v next=%d, want [] 4", tc.gratuito, args, next)
+		}
+	}
+
+	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
+	sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Gratuito: nil}}, 1)
+	if sql != base || len(args) != len(baseArgs) || next != baseNext {
+		t.Errorf("sem gratuito o WHERE mudou: %q %v", sql, args)
+	}
+}
+
+// DEV-1095: o SQL do gratuito roda de verdade contra o Postgres em todas as
+// buscas: true devolve só os cursos que a fonte informa como gratuitos, false só
+// os pagos, curso sem a informação fica fora dos dois, e os outros tipos nunca
+// são restringidos.
+func TestSearch_FiltroGratuito(t *testing.T) {
+	pool := testCatalogPool(t)
+	itemRepo := NewCatalogItemRepository(pool)
+	searchRepo := NewSearchRepository(pool)
+	ctx := context.Background()
+
+	token := fmt.Sprintf("orggratuito%d", time.Now().UnixNano())
+	mk := func(ext string, typ models.ItemType, src models.ItemSource, sourceData string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     token + "-" + ext,
+			Source:         src,
+			Type:           typ,
+			Title:          "Item " + ext + " " + token,
+			Organization:   token,
+			Status:         models.StatusActive,
+			Tags:           []string{},
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(sourceData),
+		}
+	}
+	items := []*models.CatalogItem{
+		mk("curso-gratis-1", models.TypeCourse, models.SourceCourses, `{"gratuito":true,"turno":"NOITE"}`),
+		mk("curso-gratis-2", models.TypeCourse, models.SourceCourses, `{"gratuito":true,"turno":"MANHA"}`),
+		mk("curso-pago", models.TypeCourse, models.SourceCourses, `{"gratuito":false,"turno":"NOITE"}`),
+		// Fonte antiga ou curso ainda não ressincronizado: sem o campo, ou null.
+		mk("curso-sem-campo", models.TypeCourse, models.SourceCourses, `{"turno":"NOITE"}`),
+		mk("curso-nulo", models.TypeCourse, models.SourceCourses, `{"gratuito":null}`),
+		// O custo de serviço, vaga e MEI não vem do app-go-api: nunca restringidos.
+		mk("servico", models.TypeService, models.SourceSalesForce, `{}`),
+		mk("vaga", models.TypeJob, models.SourceJobs, `{"gratuito":false}`),
+		mk("mei", models.TypeMEIOpportunity, models.SourceMEI, `{}`),
+	}
+	exts := make([]string, len(items))
+	for i, it := range items {
+		exts[i] = it.ExternalID
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`, exts)
+	})
+	if _, err := itemRepo.UpsertBatch(ctx, items); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	course := []models.ItemType{models.TypeCourse}
+	cases := []struct {
+		name    string
+		types   []models.ItemType
+		filters models.SearchFilters
+		want    []string
+	}{
+		{"gratuito true", course, models.SearchFilters{Gratuito: boolPtr(true)}, []string{"curso-gratis-1", "curso-gratis-2"}},
+		{"gratuito false", course, models.SearchFilters{Gratuito: boolPtr(false)}, []string{"curso-pago"}},
+		{"sem o parâmetro devolve todos os cursos", course, models.SearchFilters{},
+			[]string{"curso-gratis-1", "curso-gratis-2", "curso-nulo", "curso-pago", "curso-sem-campo"}},
+		{"combinado com turno", course, models.SearchFilters{Gratuito: boolPtr(true), Turno: "noturno"}, []string{"curso-gratis-1"}},
+		{"pago e turno", course, models.SearchFilters{Gratuito: boolPtr(false), Turno: "manha"}, nil},
+		{"sem types, gratuito true tira só os cursos que não são gratuitos", nil, models.SearchFilters{Gratuito: boolPtr(true)},
+			[]string{"curso-gratis-1", "curso-gratis-2", "mei", "servico", "vaga"}},
+		{"sem types, gratuito false mantém serviço, vaga e MEI", nil, models.SearchFilters{Gratuito: boolPtr(false)},
+			[]string{"curso-pago", "mei", "servico", "vaga"}},
+		{"serviço não é restringido", []models.ItemType{models.TypeService}, models.SearchFilters{Gratuito: boolPtr(false)}, []string{"servico"}},
+		{"vaga não é restringida", []models.ItemType{models.TypeJob}, models.SearchFilters{Gratuito: boolPtr(true)}, []string{"vaga"}},
+		{"MEI não é restringido", []models.ItemType{models.TypeMEIOpportunity}, models.SearchFilters{Gratuito: boolPtr(true)}, []string{"mei"}},
+	}
+	// /api/public/search usa a busca híbrida, que repete o WHERE nas CTEs fts e sem.
+	queryVec := testVectorLiteral(1, 0)
+	searchers := map[string]func(req *models.SearchRequest) ([]*SearchResult, int, error){
+		"fts": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.Search(ctx, req)
+		},
+		"híbrida": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybrid(ctx, req, queryVec)
+		},
+		"hyde": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybridWithHyDE(ctx, req, queryVec, queryVec)
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := tc.filters
+			f.Orgao = token
+			for name, search := range searchers {
+				// A híbrida precisa de texto de busca; a FTS roda também sem ele.
+				qs := []string{token}
+				if name == "fts" {
+					qs = []string{"", token}
+				}
+				for _, q := range qs {
+					results, total, err := search(&models.SearchRequest{
+						Q: q, Types: tc.types, Filters: f, Page: 1, PerPage: 50,
+					})
+					if err != nil {
+						t.Fatalf("%s (q=%q): %v", name, q, err)
+					}
+					var got []string
+					for _, r := range results {
+						got = append(got, strings.TrimPrefix(r.Item.ExternalID, token+"-"))
+					}
+					sort.Strings(got)
+					if fmt.Sprint(got) != fmt.Sprint(tc.want) || total != len(tc.want) {
+						t.Fatalf("%s (q=%q): got %v (total %d), want %v", name, q, got, total, tc.want)
+					}
+				}
+			}
+		})
 	}
 }
 

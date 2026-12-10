@@ -63,6 +63,11 @@ type CourseCategoria struct {
 
 // Course representa um curso do app-go-api.
 // Estrutura real: GET /api/public/courses → {"data": {"courses": [...], "pagination": {...}}}
+//
+// Gratuito diz se o curso é gratuito (true) ou pago (false); o app-go-api sempre
+// o informa. É ponteiro para que a resposta sem o campo (fonte antiga) fique
+// desconhecida (nil) e nunca vire "pago": o sync grava o valor no source_data e
+// o filtro gratuito da busca lê dele (DEV-1095).
 type Course struct {
 	ID              flexString        `json:"id"`
 	Title           string            `json:"title"`
@@ -77,6 +82,7 @@ type Course struct {
 	ImageURL        string            `json:"cover_image"`
 	CargaHoraria    int               `json:"carga_horaria"`
 	HasCertificate  bool              `json:"has_certificate"`
+	Gratuito        *bool             `json:"gratuito"`
 	IsVisible       bool              `json:"is_visible"`
 	Status          string            `json:"status"` // "published","approved","opened","canceled","draft"
 	DataLimiteInscr *time.Time        `json:"data_limite_inscricoes"`

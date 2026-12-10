@@ -44,8 +44,9 @@ type SearchFilters struct {
 	Bairro     string `json:"bairro"`
 	Orgao      string `json:"orgao"`
 
-	// Cursos. Gratuito é aceito e ainda não filtra: o app-go-api não informa
-	// o custo do curso (DEV-575, DEV-715).
+	// Cursos. Gratuito restringe só cursos: true devolve os que o app-go-api
+	// informa como gratuitos e false os que informa como pagos (DEV-575,
+	// DEV-715, DEV-1095). Curso sem a informação não casa com nenhum dos dois.
 	Gratuito *bool  `json:"gratuito"`
 	Turno    string `json:"turno"`
 

@@ -393,7 +393,7 @@
             }
           },
           {
-            "description": "[course] Ainda sem efeito: a fonte (app-go-api) não informa o custo do curso; aceito e ignorado",
+            "description": "[course] true: só cursos gratuitos; false: só cursos pagos (custo informado pelo app-go-api). Só restringe cursos; curso sem o custo informado fica fora dos dois",
             "name": "gratuito",
             "in": "query",
             "schema": {
@@ -1338,7 +1338,7 @@
             }
           },
           {
-            "description": "[course] Ainda sem efeito: a fonte (app-go-api) não informa o custo do curso; aceito e ignorado",
+            "description": "[course] true: só cursos gratuitos; false: só cursos pagos (custo informado pelo app-go-api). Só restringe cursos; curso sem o custo informado fica fora dos dois",
             "name": "gratuito",
             "in": "query",
             "schema": {
