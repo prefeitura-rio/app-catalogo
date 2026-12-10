@@ -380,9 +380,7 @@ func mapCourse(c clients.Course) *models.CatalogItem {
 	if shortDesc == "" && len(c.Description) > 0 {
 		shortDesc = c.Description
 	}
-	if len(shortDesc) > 300 {
-		shortDesc = shortDesc[:300]
-	}
+	shortDesc = models.TruncateShortDesc(shortDesc)
 
 	return &models.CatalogItem{
 		ExternalID:      string(c.ID),
@@ -430,10 +428,7 @@ func mapJob(j clients.Job) *models.CatalogItem {
 		org = j.OrgaoParceiro.Name
 	}
 
-	shortDesc := j.Description
-	if len(shortDesc) > 300 {
-		shortDesc = shortDesc[:300]
-	}
+	shortDesc := models.TruncateShortDesc(j.Description)
 
 	return &models.CatalogItem{
 		ExternalID:      j.ID,
@@ -469,10 +464,7 @@ func mapMEI(m clients.MEIOpportunity) *models.CatalogItem {
 		bairros = append(bairros, m.Bairro)
 	}
 
-	shortDesc := m.Description
-	if len(shortDesc) > 300 {
-		shortDesc = shortDesc[:300]
-	}
+	shortDesc := models.TruncateShortDesc(m.Description)
 
 	return &models.CatalogItem{
 		ExternalID:      string(m.ID),

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -125,4 +126,21 @@ func (i *CatalogItem) ParseTargetAudience() (*TargetAudienceData, error) {
 		return &TargetAudienceData{}, nil
 	}
 	return &ta, nil
+}
+
+// ShortDescMaxBytes é o limite, em bytes, do resumo (short_desc) que o sync deriva da descrição.
+const ShortDescMaxBytes = 300
+
+// TruncateShortDesc corta o resumo em no máximo ShortDescMaxBytes bytes, recuando até o
+// início de um caractere: cortar no meio de um caractere multibyte deixa UTF-8 inválido, e o
+// Postgres recusa o valor (SQLSTATE 22021), o que derrubaria a gravação do lote inteiro.
+func TruncateShortDesc(s string) string {
+	if len(s) <= ShortDescMaxBytes {
+		return s
+	}
+	cut := ShortDescMaxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
