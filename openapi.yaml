@@ -1030,7 +1030,7 @@ components:
       required: false
       schema:
         type: string
-      description: "Modalidade de atendimento (ex: `presencial`, `digital`, `hibrido`)"
+      description: "Modalidade de atendimento: `presencial`, `digital` ou `hibrido`, sem diferenciar maiúsculas e acentos. Vale para os quatro tipos, que gravam a modalidade com vocabulários próprios, e o filtro traduz o valor pedido: `digital` = serviço digital, curso Remoto, ONLINE ou LIVRE_FORMACAO_ONLINE e vaga Remoto; `hibrido` = serviço híbrido, curso Semipresencial ou HIBRIDO e vaga Híbrido; `presencial` = serviço presencial, curso Presencial ou PRESENCIAL e vaga Presencial (Semipresencial não é presencial). Outro valor (como `remoto` ou `online`) casa por substring com a modalidade gravada. O campo `modalidade` da resposta não muda: segue como a fonte grava."
 
     filterBairro:
       name: bairro

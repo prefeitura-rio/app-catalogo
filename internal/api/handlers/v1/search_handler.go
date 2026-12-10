@@ -37,7 +37,7 @@ func NewSearchHandler(searchSvc *services.SearchService, citizenSvc *services.Ci
 // @Param        types              query  []string  false  "Tipos: service, course, job, mei_opportunity"  collectionFormat(multi)
 // @Param        page               query  int       false  "Página (default: 1)"
 // @Param        per_page           query  int       false  "Itens por página, máximo 100 (default: 10)"
-// @Param        modalidade         query  string    false  "Modalidade: presencial, digital, hibrido"
+// @Param        modalidade         query  string    false  "Modalidade: presencial, digital ou hibrido, sem diferenciar maiúsculas e acentos. Vale para os quatro tipos e traduz para o vocabulário de cada fonte: digital = serviço digital, curso Remoto, ONLINE ou LIVRE_FORMACAO_ONLINE e vaga Remoto; hibrido = serviço híbrido, curso Semipresencial ou HIBRIDO e vaga Híbrido; presencial = serviço presencial, curso Presencial ou PRESENCIAL e vaga Presencial (Semipresencial não é presencial). Outro valor (como remoto ou online) casa por substring com a modalidade gravada. O campo modalidade da resposta não muda"
 // @Param        bairro             query  string    false  "Bairro do Rio de Janeiro"
 // @Param        orgao              query  string    false  "Órgão ou secretaria responsável"
 // @Param        gratuito           query  bool      false  "[course] true: só cursos gratuitos; false: só cursos pagos (custo informado pelo app-go-api). Só restringe cursos; curso sem o custo informado fica fora dos dois"
