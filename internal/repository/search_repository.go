@@ -2,12 +2,14 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prefeitura-rio/app-catalogo/internal/models"
+	"github.com/prefeitura-rio/app-catalogo/internal/query"
 )
 
 type SearchRepository struct {
@@ -399,13 +401,52 @@ func hybridFTSCTE(where string) string {
 		)`, hybridFTSRank, where)
 }
 
+// ErrSemanticSyntax é o erro das buscas híbridas quando q usa aspas ou exclusão
+// numa sintaxe que o Go não lê com certeza (query.Scope.Supported falso): as
+// listas semânticas não saberiam aplicar a restrição que o FTS aplica, então a
+// busca é só FTS, que o Postgres interpreta sozinho.
+var ErrSemanticSyntax = errors.New("sintaxe de q fora do subconjunto das listas semânticas")
+
+// semanticRestrictionFmt (fmt: o índice do parâmetro) é a restrição que a
+// sintaxe de q impõe às listas semânticas: as exclusões e as frases de q, lidas
+// pelo mesmo websearch_to_tsquery e pelo mesmo search_vector do FTS. Restrição
+// que o dicionário esvazia (só stopwords) não restringe, como o operando que o
+// FTS descarta. As subconsultas não dependem da linha: o Postgres lê a query uma
+// vez por busca.
+const semanticRestrictionFmt = `(
+				(SELECT numnode(websearch_to_tsquery('portuguese', unaccent($%[1]d::text)))) = 0
+				OR ci.search_vector @@ (SELECT websearch_to_tsquery('portuguese', unaccent($%[1]d::text)))
+			)`
+
+// semanticListWhere devolve o WHERE das listas semânticas das buscas híbridas: o
+// WHERE de todas as buscas (where) mais, quando q (a mesma query do FTS) tem
+// exclusão ou frase, a restrição delas (DEV-1170). Sem elas, o item excluído
+// voltaria pelas listas semânticas, que só aplicam o filtro de elegibilidade. A
+// restrição vai num parâmetro próprio, no índice idx, que a busca precisa
+// acrescentar aos args depois dos filtros; o próximo índice livre vem junto.
+func semanticListWhere(where, q string, idx int) (string, []interface{}, int, error) {
+	scope := query.ParseScope(q)
+	if !scope.Supported {
+		return "", nil, idx, ErrSemanticSyntax
+	}
+	if scope.Restriction == "" {
+		return where, nil, idx, nil
+	}
+	restricted := where + "\n\t\tAND " + fmt.Sprintf(semanticRestrictionFmt, idx)
+	return restricted, []interface{}{scope.Restriction}, idx + 1, nil
+}
+
 // hybridSemanticCTE devolve duas CTEs: name_knn, com os até 50 vizinhos mais
-// próximos do vetor vectorParam (ex.: "$3") e a distância de cosseno de cada
-// um, e name, com os vizinhos cuja distância não passa de maxDistParam (ex.:
-// "$4", de maxCosineDistance): o piso de similaridade da lista (DEV-601). Como
-// os vizinhos vêm em ordem de distância, cortar depois do LIMIT dá o mesmo
-// conjunto que cortar antes; name_knn guarda a menor distância mesmo quando o
-// piso esvazia a lista, para a observação de calibração.
+// próximos do vetor vectorParam (ex.: "$3") dentre os itens que atendem where, e
+// a distância de cosseno de cada um, e name, com os vizinhos cuja distância não
+// passa de maxDistParam (ex.: "$4", de maxCosineDistance): o piso de
+// similaridade da lista (DEV-601). Como os vizinhos vêm em ordem de distância,
+// cortar depois do LIMIT dá o mesmo conjunto que cortar antes; name_knn guarda a
+// menor distância mesmo quando o piso esvazia a lista, para a observação de
+// calibração. O where (inclusive a restrição de semanticListWhere) está na mesma
+// consulta do LIMIT 50, então o item excluído não ocupa uma das 50 vagas; com o
+// índice HNSW o filtro corre sobre os candidatos que o índice devolve, como os
+// demais filtros da busca, e a lista pode vir com menos de 50 itens.
 func hybridSemanticCTE(name, vectorParam, maxDistParam, where string) string {
 	return fmt.Sprintf(`
 		%[1]s_knn AS (
@@ -441,11 +482,13 @@ const (
 )
 
 // hybridSearchCTEs monta as CTEs de SearchHybrid: fts + sem fundidas por RRF.
-// Args: $1=expandedQuery, $2=rawQuery(trigram), $3=vector, $4=distância máxima
-// do vector, depois os filtros.
-func hybridSearchCTEs(where string) string {
+// where é o WHERE da lista FTS e semanticWhere o da lista semântica, que
+// semanticListWhere monta acrescentando a restrição de q ao where. Args:
+// $1=expandedQuery, $2=rawQuery(trigram), $3=vector, $4=distância máxima do
+// vector, depois os filtros e a restrição.
+func hybridSearchCTEs(where, semanticWhere string) string {
 	return `
-		WITH` + hybridFTSCTE(where) + `,` + hybridSemanticCTE("sem", "$3", "$4", where) + `,
+		WITH` + hybridFTSCTE(where) + `,` + hybridSemanticCTE("sem", "$3", "$4", semanticWhere) + `,
 		rrf AS (
 			SELECT
 				COALESCE(f.id, s.id)     AS id,
@@ -458,13 +501,13 @@ func hybridSearchCTEs(where string) string {
 }
 
 // hydeSearchCTEs monta as CTEs de SearchHybridWithHyDE: fts + sem + hyde
-// fundidas por RRF. Args: $1=expandedQ, $2=rawQ(trigram), $3=queryVec,
-// $4=hydeVec, $5=distância máxima do queryVec, $6=distância máxima do hydeVec,
-// depois os filtros.
-func hydeSearchCTEs(where string) string {
+// fundidas por RRF. where e semanticWhere como em hybridSearchCTEs. Args:
+// $1=expandedQ, $2=rawQ(trigram), $3=queryVec, $4=hydeVec, $5=distância máxima
+// do queryVec, $6=distância máxima do hydeVec, depois os filtros e a restrição.
+func hydeSearchCTEs(where, semanticWhere string) string {
 	return `
-		WITH` + hybridFTSCTE(where) + `,` + hybridSemanticCTE("sem", "$3", "$5", where) + `,` +
-		hybridSemanticCTE("hyde", "$4", "$6", where) + `,
+		WITH` + hybridFTSCTE(where) + `,` + hybridSemanticCTE("sem", "$3", "$5", semanticWhere) + `,` +
+		hybridSemanticCTE("hyde", "$4", "$6", semanticWhere) + `,
 		rrf AS (
 			SELECT
 				COALESCE(f.id, s.id, h.id) AS id,
@@ -562,44 +605,57 @@ func (r *SearchRepository) searchHybridPage(ctx context.Context, ctes, stats, li
 
 // SearchHybrid executa busca híbrida: RRF entre FTS melhorado e busca vetorial.
 // queryEmbedding é o embedding da query (gerado pelo GeminiEmbeddingClient).
-// Pesos RRF: FTS=1.0, semântico=2.0, k=60.
+// Pesos RRF: FTS=1.0, semântico=2.0, k=60. As exclusões e as frases de req.Q
+// valem também na lista semântica (DEV-1170); sintaxe que o Go não lê devolve
+// ErrSemanticSyntax.
 func (r *SearchRepository) SearchHybrid(ctx context.Context, req *models.SearchRequest, queryEmbedding string) ([]*SearchResult, int, error) {
-	// Args: $1=expandedQuery, $2=rawQuery(trigram), $3=vector, $4=distância máxima, $5...$N=filtros, $N+1=limit, $N+2=offset
+	// Args: $1=expandedQuery, $2=rawQuery(trigram), $3=vector, $4=distância máxima, $5...$N=filtros, [restrição de q,] $N+1=limit, $N+2=offset
 	filterSQL, filterArgs, nextIdx := buildFilterClauses(req, 5) // FTS=$1, trigram=$2, vector=$3, piso=$4
 
 	baseWhere := searchEligibleWhere(filterSQL)
+	listWhere, restrictionArgs, nextIdx, err := semanticListWhere(baseWhere, req.Q, nextIdx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("hybrid search: %w", err)
+	}
 
 	offset := (req.Page - 1) * req.PerPage
 
-	mainArgs := make([]interface{}, 0, 4+len(filterArgs)+2)
+	mainArgs := make([]interface{}, 0, 4+len(filterArgs)+len(restrictionArgs)+2)
 	mainArgs = append(mainArgs, req.Q, req.Q, queryEmbedding, maxCosineDistance(r.floors.Query))
 	mainArgs = append(mainArgs, filterArgs...)
+	mainArgs = append(mainArgs, restrictionArgs...)
 	mainArgs = append(mainArgs, req.PerPage, offset)
 
 	limitClause := fmt.Sprintf("LIMIT $%d OFFSET $%d", nextIdx, nextIdx+1)
 
-	return r.searchHybridPage(ctx, hybridSearchCTEs(baseWhere), hybridStatsSQL, limitClause, mainArgs, offset)
+	return r.searchHybridPage(ctx, hybridSearchCTEs(baseWhere, listWhere), hybridStatsSQL, limitClause, mainArgs, offset)
 }
 
 // SearchHybridWithHyDE executa busca com 3 listas no RRF: FTS + query_vec + hyde_vec.
 // hydeEmbedding é o embedding do documento hipotético gerado pelo HyDE.
-// Pesos: FTS=1.0, query_vec=2.0, hyde_vec=1.5
+// Pesos: FTS=1.0, query_vec=2.0, hyde_vec=1.5. As exclusões e as frases de
+// req.Q valem nas duas listas semânticas (DEV-1170), como em SearchHybrid.
 func (r *SearchRepository) SearchHybridWithHyDE(ctx context.Context, req *models.SearchRequest, queryEmbedding, hydeEmbedding string) ([]*SearchResult, int, error) {
-	// Args: $1=expandedQ, $2=rawQ(trigram), $3=queryVec, $4=hydeVec, $5/$6=distâncias máximas, $7...$N=filtros, $N+1=limit, $N+2=offset
+	// Args: $1=expandedQ, $2=rawQ(trigram), $3=queryVec, $4=hydeVec, $5/$6=distâncias máximas, $7...$N=filtros, [restrição de q,] $N+1=limit, $N+2=offset
 	filterSQL, filterArgs, nextIdx := buildFilterClauses(req, 7)
 
 	baseWhere := searchEligibleWhere(filterSQL)
+	listWhere, restrictionArgs, nextIdx, err := semanticListWhere(baseWhere, req.Q, nextIdx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("hyde search: %w", err)
+	}
 
 	offset := (req.Page - 1) * req.PerPage
-	mainArgs := make([]interface{}, 0, 6+len(filterArgs)+2)
+	mainArgs := make([]interface{}, 0, 6+len(filterArgs)+len(restrictionArgs)+2)
 	mainArgs = append(mainArgs, req.Q, req.Q, queryEmbedding, hydeEmbedding,
 		maxCosineDistance(r.floors.Query), maxCosineDistance(r.floors.HyDE))
 	mainArgs = append(mainArgs, filterArgs...)
+	mainArgs = append(mainArgs, restrictionArgs...)
 	mainArgs = append(mainArgs, req.PerPage, offset)
 
 	limitClause := fmt.Sprintf("LIMIT $%d OFFSET $%d", nextIdx, nextIdx+1)
 
-	return r.searchHybridPage(ctx, hydeSearchCTEs(baseWhere), hydeStatsSQL, limitClause, mainArgs, offset)
+	return r.searchHybridPage(ctx, hydeSearchCTEs(baseWhere, listWhere), hydeStatsSQL, limitClause, mainArgs, offset)
 }
 
 func (r *SearchRepository) scanResults(ctx context.Context, sql string, args []interface{}) ([]*SearchResult, error) {

@@ -87,8 +87,14 @@ func (s *SearchService) Search(ctx context.Context, req *models.SearchRequest) (
 	var total int
 	var err error
 
-	if originalQ != "" && s.encoder != nil {
-		vecs, vecErr := s.semanticVectors(ctx, originalQ)
+	// As exclusões e as frases de q valem nas listas semânticas também (DEV-1170):
+	// o embedding e o HyDE saem do texto sem os termos excluídos, e o repositório
+	// aplica a restrição de q às listas. Sintaxe que o Go não lê com certeza, e q
+	// que só exclui (nada a buscar por significado), ficam na busca só FTS, que o
+	// Postgres interpreta sozinho.
+	scope := query.ParseScope(originalQ)
+	if originalQ != "" && s.encoder != nil && scope.Supported && scope.Text != "" {
+		vecs, vecErr := s.semanticVectors(ctx, scope.Text)
 		switch {
 		case vecErr != nil:
 			log.Warn().Err(vecErr).Msg("search: embedding indisponível, usando FTS")
