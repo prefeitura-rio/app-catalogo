@@ -2,6 +2,7 @@ package v1
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,11 +41,11 @@ func NewSearchHandler(searchSvc *services.SearchService, citizenSvc *services.Ci
 // @Param        modalidade         query  string    false  "Modalidade: presencial, digital ou hibrido, sem diferenciar maiúsculas e acentos. Vale para os quatro tipos e traduz para o vocabulário de cada fonte: digital = serviço digital, curso Remoto, ONLINE ou LIVRE_FORMACAO_ONLINE e vaga Remoto; hibrido = serviço híbrido, curso Semipresencial ou HIBRIDO e vaga Híbrido; presencial = serviço presencial, curso Presencial ou PRESENCIAL e vaga Presencial (Semipresencial não é presencial). Outro valor (como remoto ou online) casa por substring com a modalidade gravada. O campo modalidade da resposta não muda"
 // @Param        bairro             query  string    false  "Bairro do Rio de Janeiro"
 // @Param        orgao              query  string    false  "Órgão ou secretaria responsável"
-// @Param        gratuito           query  bool      false  "[course] true: só cursos gratuitos; false: só cursos pagos (custo informado pelo app-go-api). Só restringe cursos; curso sem o custo informado fica fora dos dois"
+// @Param        gratuito           query  bool      false  "[course] true: só cursos gratuitos; false: só cursos pagos (custo informado pelo app-go-api). Só restringe cursos; curso sem o custo informado fica fora dos dois. Outro valor além de true e false → 400"
 // @Param        turno              query  string    false  "[course] Turno: matutino, vespertino, noturno"
 // @Param        regime_contratacao query  string    false  "[job] Regime: CLT, PJ, temporario"
 // @Param        modelo_trabalho    query  string    false  "[job] Modelo: presencial, remoto, hibrido"
-// @Param        pcd                query  bool      false  "[job] Apenas vagas exclusivas para PCD"
+// @Param        pcd                query  bool      false  "[job] Apenas vagas exclusivas para PCD. Outro valor além de true e false → 400"
 // @Param        faixa_salarial     query  string    false  "[job] Faixa salarial em salários mínimos (R$ 1.621): ate-2sm, 2-4sm, acima-4sm; outro valor → 400"
 // @Param        canal_atendimento  query  string    false  "[service] Canal de atendimento habilitado do serviço: tipo (presencial, digital) ou subtipo do canal digital (telefone, whatsapp, e-mail, site), sem diferenciar maiúsculas e acentos; hibrido não é canal (use modalidade). Só restringe serviços"
 // @Param        tema               query  string    false  "[service] Tema da Carta de Serviços: slug (saude, educacao, imoveis; o de /api/public/themes) ou nome do tema, sem diferenciar maiúsculas e acentos. Só restringe serviços"
@@ -87,6 +88,14 @@ func parseSearchQuery(c *gin.Context) (models.SearchRequest, error) {
 	if err != nil {
 		return models.SearchRequest{}, err
 	}
+	gratuito, err := queryBool(c, "gratuito")
+	if err != nil {
+		return models.SearchRequest{}, err
+	}
+	pcd, err := queryBool(c, "pcd")
+	if err != nil {
+		return models.SearchRequest{}, err
+	}
 	req := models.SearchRequest{
 		Types:   types,
 		Q:       c.Query("q"),
@@ -98,11 +107,11 @@ func parseSearchQuery(c *gin.Context) (models.SearchRequest, error) {
 		Modalidade:        c.Query("modalidade"),
 		Bairro:            c.Query("bairro"),
 		Orgao:             c.Query("orgao"),
-		Gratuito:          queryBool(c, "gratuito"),
+		Gratuito:          gratuito,
 		Turno:             c.Query("turno"),
 		RegimeContratacao: c.Query("regime_contratacao"),
 		ModeloTrabalho:    c.Query("modelo_trabalho"),
-		PCD:               queryBool(c, "pcd"),
+		PCD:               pcd,
 		FaixaSalarial:     faixaSalarial,
 		CanalAtendimento:  c.Query("canal_atendimento"),
 		Tema:              c.Query("tema"),
@@ -121,13 +130,22 @@ func queryInt(c *gin.Context, key string, def int) int {
 	return def
 }
 
-// queryBool retorna nil quando o parâmetro está ausente (sem filtro),
-// e um ponteiro para bool quando presente ("true" ou "false").
-func queryBool(c *gin.Context, key string) *bool {
-	v := c.Query(key)
-	if v == "" {
-		return nil
+// queryBool lê um parâmetro booleano do contrato. Ausente, vazio ou só espaços
+// é "sem filtro" (nil); true e false (sem diferenciar caixa nem espaços nas
+// pontas) viram o ponteiro do valor; qualquer outro valor é erro, como
+// faixa_salarial, em vez de ser lido como false (gratuito=1 restringia aos
+// cursos pagos). A mensagem cita o parâmetro e não ecoa o valor enviado.
+func queryBool(c *gin.Context, key string) (*bool, error) {
+	switch v := strings.ToLower(strings.TrimSpace(c.Query(key))); v {
+	case "":
+		return nil, nil
+	case "true":
+		b := true
+		return &b, nil
+	case "false":
+		b := false
+		return &b, nil
+	default:
+		return nil, fmt.Errorf("%s inválido: valores aceitos são true e false", key)
 	}
-	b := strings.ToLower(v) == "true"
-	return &b
 }

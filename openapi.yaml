@@ -1054,7 +1054,7 @@ components:
       required: false
       schema:
         type: boolean
-      description: "[course] Gratuidade do curso, como o app-go-api a informa: `true` devolve só os cursos gratuitos e `false` só os pagos. Só restringe cursos (serviço, vaga e oportunidade MEI não são restringidos). Curso sem a gratuidade informada fica fora dos dois valores."
+      description: "[course] Gratuidade do curso, como o app-go-api a informa: `true` devolve só os cursos gratuitos e `false` só os pagos. Só restringe cursos (serviço, vaga e oportunidade MEI não são restringidos). Curso sem a gratuidade informada fica fora dos dois valores. Outro valor além de `true` e `false` (como `1` ou `sim`) responde 400, e o parâmetro vazio ou ausente não filtra."
 
     filterTurno:
       name: turno
@@ -1086,7 +1086,7 @@ components:
       required: false
       schema:
         type: boolean
-      description: "[job] `true` para vagas exclusivas PCD; `false` para as demais. Só restringe vagas."
+      description: "[job] `true` para vagas exclusivas PCD; `false` para as demais. Só restringe vagas. Outro valor além de `true` e `false` (como `1` ou `sim`) responde 400, e o parâmetro vazio ou ausente não filtra."
 
     filterFaixaSalarial:
       name: faixa_salarial
