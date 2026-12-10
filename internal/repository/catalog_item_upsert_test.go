@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -179,4 +180,61 @@ func TestSoftDeleteActiveNotIn_RemovesOrphans(t *testing.T) {
 	}
 	assertVisible(keepID, true)
 	assertVisible(orphanID, false)
+}
+
+// O sync do app-go-api cortava o resumo em 300 bytes, partindo o "ç" quando o corte caía
+// no meio dele: o short_desc saía com UTF-8 inválido e o Postgres recusava o lote inteiro.
+// Com TruncateShortDesc o item grava, e os outros itens do lote também.
+func TestUpsertBatch_ShortDescLongoComAcentoNaFronteira(t *testing.T) {
+	pool := testCatalogPool(t)
+	repo := NewCatalogItemRepository(pool)
+	ctx := context.Background()
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	longID := "test-shortdesc-long-" + suffix
+	otherID := "test-shortdesc-other-" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`,
+			[]string{longID, otherID})
+	})
+
+	// 299 letras ASCII + "ção": o "ç" ocupa os bytes 299 e 300.
+	longText := strings.Repeat("a", 299) + "ção"
+	mk := func(id, shortDesc string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     id,
+			Source:         models.SourceCourses,
+			Type:           models.TypeCourse,
+			Title:          "curso " + id,
+			Description:    longText,
+			ShortDesc:      shortDesc,
+			Status:         models.StatusActive,
+			Tags:           []string{},
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(`{}`),
+		}
+	}
+
+	n, err := repo.UpsertBatch(ctx, []*models.CatalogItem{
+		mk(otherID, "curto"),
+		mk(longID, models.TruncateShortDesc(longText)),
+	})
+	if err != nil {
+		t.Fatalf("UpsertBatch com resumo longo: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("UpsertBatch gravou %d itens, quer 2", n)
+	}
+
+	var got string
+	if err := pool.QueryRow(ctx, `
+		SELECT short_desc FROM catalog_items WHERE source = 'courses' AND external_id = $1
+	`, longID).Scan(&got); err != nil {
+		t.Fatalf("select short_desc: %v", err)
+	}
+	if want := strings.Repeat("a", 299); got != want {
+		t.Fatalf("short_desc gravado = %d bytes, quer as 299 letras sem o \"ç\" partido", len(got))
+	}
 }
