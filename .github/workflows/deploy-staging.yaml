@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     # O padrão do GitHub é 6 h: um run travado seguraria a fila de deploys de
     # staging. Um run normal leva ~4 min; os passos com limite próprio (espera
-    # do Argo CD de 10 ou 20 min, promote de 5 min) cabem com folga em 45 min.
+    # do Argo CD e do preview de 15 ou 20 min, promote de 5 min) cabem com folga em 45 min.
     timeout-minutes: 45
     environment: staging
     permissions:
@@ -444,7 +444,7 @@ jobs:
           elif [ "$PORT_FORWARD_OUTCOME" = "failure" ]; then
             FAILURE_REASON="Port-forward para o preview falhou (o health check não rodou)"
           elif [ "$WAIT_PREVIEW_OUTCOME" = "failure" ] || [ "$WAIT_PREVIEW_K8S_OUTCOME" = "failure" ]; then
-            FAILURE_REASON="A espera do preview falhou: o Argo CD ou o Rollout não chegou à revisão nova, ou o ReplicaSet de preview não teve pod Ready no prazo (o health check não rodou)"
+            FAILURE_REASON="A espera do preview falhou: o Argo CD ou o Rollout não chegou à revisão nova, ou o ReplicaSet de preview não ficou pronto no prazo (o health check não rodou)"
           else
             FAILURE_REASON="Deploy interrompido antes do health check do preview, status do job: $JOB_STATUS (o health check não rodou)"
           fi
