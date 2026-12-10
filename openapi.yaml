@@ -1118,7 +1118,7 @@ components:
       required: false
       schema:
         type: string
-      description: "[mei_opportunity] Segmento do negócio"
+      description: "[mei_opportunity] Segmento do negócio: o código CNAE da atividade da oportunidade (ex: `8130300`), sem espaços nas pontas. Só restringe oportunidades MEI: serviços, cursos e vagas não são filtrados. A forma de pagamento (PIX, DINHEIRO) não é segmento."
 
     # --- Parâmetros de recomendação ---
 

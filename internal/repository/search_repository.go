@@ -99,6 +99,17 @@ const serviceChannelCond = `EXISTS (
 					OR lower(unaccent(btrim(c->>'channelType'))) = lower(unaccent($%[1]d)))
 		)`
 
+// meiCNAECond (fmt: o índice do parâmetro) é verdadeira quando a oportunidade
+// MEI tem o código do parâmetro entre os cnae_ids que o app-go-api informa.
+// cnae_ids que não é lista (dado malformado do upstream) conta como sem códigos;
+// elemento nulo ou vazio nunca casa.
+const meiCNAECond = `EXISTS (
+			SELECT 1
+			FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(ci.source_data->'cnae_ids') = 'array'
+				THEN ci.source_data->'cnae_ids' ELSE '[]'::jsonb END) AS cn(code)
+			WHERE btrim(cn.code) = $%[1]d
+		)`
+
 // onlyForType aplica cond só aos itens do tipo t; os demais tipos passam.
 func onlyForType(t models.ItemType, cond string) string {
 	return fmt.Sprintf("(ci.type <> '%s' OR (%s))", t, cond)
@@ -180,9 +191,14 @@ func buildFilterClauses(req *models.SearchRequest, startIdx int) (string, []inte
 		args = append(args, canal)
 		idx++
 	}
-	if req.Filters.Segmento != "" {
-		clauses = append(clauses, fmt.Sprintf("$%d = ANY(ci.tags)", idx))
-		args = append(args, req.Filters.Segmento)
+	// O segmento é o código CNAE da oportunidade MEI (source_data->'cnae_ids'):
+	// o app-go-api não tem campo de segmento, e a atividade é o que classifica o
+	// negócio. Não é uma tag: as tags de uma oportunidade MEI misturam os CNAE com
+	// a forma de pagamento (PIX, DINHEIRO). Só restringe oportunidades MEI
+	// (DEV-1037).
+	if segmento := strings.TrimSpace(req.Filters.Segmento); segmento != "" {
+		clauses = append(clauses, onlyForType(models.TypeMEIOpportunity, fmt.Sprintf(meiCNAECond, idx)))
+		args = append(args, segmento)
 		idx++
 	}
 
