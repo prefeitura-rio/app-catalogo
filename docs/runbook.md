@@ -147,7 +147,7 @@ Elas ainda não estão carregadas em nenhum Prometheus: levar o arquivo ao Prome
 
 | Sinal | O que significa | Primeiro passo |
 |-------|-----------------|----------------|
-| Discord `❌ Staging Deploy Failed — app-catalogo` | o workflow `deploy-staging.yaml` falhou (build, Argo CD, pod de preview sem `/ready`) e abortou o blue-green; o serviço ativo continua na versão anterior | abrir o run no GitHub Actions; se o preview não ficou Ready, `kubectl -n catalogo logs` do pod novo e `kubectl -n catalogo logs job/catalogo-migrate` (enquanto o Job existir) |
+| Discord `❌ Staging Deploy Failed — app-catalogo` | o workflow `deploy-staging.yaml` falhou (build, Argo CD, preview) e abortou o blue-green; o serviço ativo continua na versão anterior. O resumo do run e o aviso dizem a etapa: `A espera do preview falhou` (o Argo CD ou o Rollout não chegou à revisão nova, ou o ReplicaSet de preview não ficou pronto no prazo: no deploy com build, nenhum pod `Ready` em 300 s), `Port-forward para o preview falhou`, `Health check falhou` ou `Promoção para ativo falhou`; nas duas primeiras o health check nem rodou | abrir no run o passo que o resumo cita; se o preview não ficou Ready, o fim do log do passo mostra o estado dele (pod, Service e `kubectl argo rollouts get rollout`): `kubectl -n catalogo logs` do pod novo e `kubectl -n catalogo logs job/catalogo-migrate` (enquanto o Job existir) |
 | Discord `❌ Production Release Failed — app-catalogo` | o `release.yaml` falhou: operação do Argo CD `Failed` (normalmente a migration do hook `PreSync`), Rollout `Degraded`/`Aborted` ou worker fora da imagem nova | ver o passo que falhou no run; migration: logs do `catalogo-migrate` (o workflow imprime); Rollout: `kubectl argo rollouts get rollout catalogo -n catalogo` e o último `AnalysisRun` |
 | AnalysisRun `catalogo-success-rate` falhou (produção) | o canary teve taxa de sucesso abaixo de 95% ou de 5xx acima de 5% em mais de 5 medições; o Argo Rollouts aborta e volta o tráfego ao estável | conferir que o tráfego voltou ao estável (`kubectl argo rollouts get rollout catalogo -n catalogo`); investigar os logs do ReplicaSet canary; não promover à mão |
 | `/ready` 503, pods `NotReady` | a API não alcança o PostgreSQL | checar o Cloud SQL (instância e conexões) e `DB_*`; `kubectl -n catalogo describe pod` |
@@ -199,7 +199,7 @@ gh run rerun <run-id> -R prefeitura-rio/app-catalogo
 
 O GitHub só reexecuta runs de até 30 dias. Alternativa equivalente, e a única depois desse prazo: publicar uma release nova a partir de um commit que reverte a mudança (`git revert` por PR na `main`, depois a release).
 
-**Staging:** o deploy só promove o blue-green depois de `/health` e `/ready` passarem no preview; se falham, o workflow aborta e o serviço ativo fica inalterado. Para voltar uma mudança que passou, reverta o merge por PR na `main` (o push dispara um novo deploy).
+**Staging:** o deploy só promove o blue-green depois de um pod `Ready` do ReplicaSet de preview (o `status.currentPodHash` do Rollout, não um pod do estável) responder `/health` e `/ready` pelo port-forward do Service `catalogo-preview`; se algo disso falha, o workflow aborta e o serviço ativo fica inalterado. Para voltar uma mudança que passou, reverta o merge por PR na `main` (o push dispara um novo deploy).
 
 **O que o rollback não desfaz:** migrations já aplicadas. O código anterior tem de funcionar com o schema novo (as migrations seguem expand/contract); se não funcionar, veja [reverter migrations](#reverter).
 
