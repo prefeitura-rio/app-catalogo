@@ -74,7 +74,7 @@ func SetupRouter(cfg *config.AppConfig, db *pgxpool.Pool, deps RouterDeps) *gin.
 	apiV1 := r.Group("/api/v1")
 	apiV1.Use(middleware.ExtractUserContext(deps.TokenVerifier, deps.HeimdallBaseURL))
 	{
-		apiV1.GET("/search", middleware.RequireAuth(), v1.NewSearchHandler(deps.SearchSvc, deps.CitizenSvc).Search)
+		apiV1.GET("/search", middleware.RequireAuth(), v1.NewSearchHandler(deps.SearchSvc, deps.CitizenSvc).Authenticated)
 		apiV1.GET("/recommendations", middleware.RequireAuth(), v1.NewRecommendationHandler(deps.RecomSvc, deps.CitizenSvc).Authenticated)
 		apiV1.GET("/catalog/:id", middleware.RequireAuth(), adminHandler.GetCatalogItem)
 
@@ -88,7 +88,7 @@ func SetupRouter(cfg *config.AppConfig, db *pgxpool.Pool, deps RouterDeps) *gin.
 	// API pública
 	pub := r.Group("/api/public")
 	{
-		pub.GET("/search", v1.NewSearchHandler(deps.SearchSvc, deps.CitizenSvc).Search)
+		pub.GET("/search", v1.NewSearchHandler(deps.SearchSvc, deps.CitizenSvc).Anonymous)
 		pub.GET("/recommendations", v1.NewRecommendationHandler(deps.RecomSvc, deps.CitizenSvc).Anonymous)
 		pub.GET("/catalog/:id", adminHandler.GetPublicCatalogItem)
 
