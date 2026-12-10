@@ -29,8 +29,8 @@ func TestDiscoveryQueries_RequireValidityWindow(t *testing.T) {
 		"detalhe público (GetPublicByID)":  {getPublicByIDSQL, ""},
 		"candidatos (GetCandidates)":       {getCandidatesSQL, ""},
 		"busca (searchEligibleWhere)":      {searchEligibleWhere(""), "ci."},
-		"busca híbrida (hybridSearchCTEs)": {hybridSearchCTEs(searchEligibleWhere("")), "ci."},
-		"busca HyDE (hydeSearchCTEs)":      {hydeSearchCTEs(searchEligibleWhere("")), "ci."},
+		"busca híbrida (hybridSearchCTEs)": {hybridSearchCTEs(searchEligibleWhere(""), searchEligibleWhere("")), "ci."},
+		"busca HyDE (hydeSearchCTEs)":      {hydeSearchCTEs(searchEligibleWhere(""), searchEligibleWhere("")), "ci."},
 		"filtros mantidos depois do WHERE": {searchEligibleWhere("AND ci.type = ANY($2)"), "ci."},
 	}
 	for name, tc := range cases {

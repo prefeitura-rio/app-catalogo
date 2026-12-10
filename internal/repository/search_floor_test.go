@@ -39,8 +39,8 @@ func TestSemanticCTEs_FilterByOwnMaxDistance(t *testing.T) {
 		ctes  string
 		lists map[string][2]string // lista -> (vetor, distância máxima)
 	}{
-		"híbrida": {hybridSearchCTEs("TRUE"), map[string][2]string{"sem": {"$3", "$4"}}},
-		"hyde":    {hydeSearchCTEs("TRUE"), map[string][2]string{"sem": {"$3", "$5"}, "hyde": {"$4", "$6"}}},
+		"híbrida": {hybridSearchCTEs("TRUE", "TRUE"), map[string][2]string{"sem": {"$3", "$4"}}},
+		"hyde":    {hydeSearchCTEs("TRUE", "TRUE"), map[string][2]string{"sem": {"$3", "$5"}, "hyde": {"$4", "$6"}}},
 	} {
 		for list, p := range tc.lists {
 			knn := hybridSemanticCTE(list, p[0], p[1], "TRUE")
