@@ -62,7 +62,7 @@ func TestSearchService_QueryOperatorsApplyToSemanticLists(t *testing.T) {
 		"emprego":   "Vaga de emprego",
 		"estagio":   "Informações sobre inscrição para estágio na Riotur",
 		"social":    "Atendimento de assistente social",
-		"separado":  "Assistente administrativo e atendimento social",
+		"separado":  "Assistente de escritório e atendimento social",
 		"atendimen": "Atendimento geral ao cidadão",
 	}
 	var items []*models.CatalogItem

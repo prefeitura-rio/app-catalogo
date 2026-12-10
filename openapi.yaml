@@ -156,9 +156,10 @@ paths:
         semântica do resto da consulta continua. Um termo solto não restringe as listas
         semânticas (elas existem para trazer itens que não o contêm). Com `or`, cada
         alternativa vale com as suas exclusões e frases, e uma alternativa só de termos
-        soltos não restringe as listas semânticas. Sintaxe malformada (`-` sem termo, aspas
-        sem fechar) ou `q` só de exclusões usa a busca só FTS, que o Postgres interpreta
-        sozinho.
+        soltos não restringe as listas semânticas. Sintaxe que a API não interpreta com
+        certeza (`-` sem termo, aspas sem fechar, caracteres de operador do tsquery como
+        `( ) | ! : '` junto de aspas ou exclusão) ou `q` só de exclusões usa a busca só FTS,
+        que o Postgres interpreta sozinho.
 
         **Quedas.** Sem HyDE disponível, o RRF usa só FTS + embedding da query. Sem
         embedding (encoder não configurado ou indisponível), a busca é só FTS, ordenada

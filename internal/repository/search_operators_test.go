@@ -89,17 +89,36 @@ type operatorItem struct {
 }
 
 // operatorsFixture grava itens de um órgão próprio, todos com embedding, que
-// vira o filtro da busca: assim as listas semânticas alcançam todos eles (o
-// piso de similaridade está desligado) e só a restrição de q os separa.
+// vira o filtro da busca: assim as listas semânticas alcançam todos os itens
+// (o piso de similaridade está desligado) e só a restrição de q os separa.
 type operatorsFixture struct {
 	pool  *pgxpool.Pool
 	token string
 	ids   map[string]string // apelido do item -> id
 }
 
+// testExactCatalogPool é o pool do banco de testes com enable_indexscan
+// desligado: a busca semântica vira varredura exata, sem a aproximação do índice
+// HNSW (que devolve poucos candidatos e deixaria o teste depender do que mais há
+// no banco). Pula sem o banco, como testCatalogPool.
+func testExactCatalogPool(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	cfg, err := pgxpool.ParseConfig(testCatalogPool(t).Config().ConnString())
+	if err != nil {
+		t.Fatalf("config do pool: %v", err)
+	}
+	cfg.ConnConfig.RuntimeParams["enable_indexscan"] = "off"
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("pool de varredura exata: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	return pool
+}
+
 func newOperatorsFixture(t *testing.T, fixtureItems []operatorItem) *operatorsFixture {
 	t.Helper()
-	pool := testCatalogPool(t)
+	pool := testExactCatalogPool(t)
 	ctx := context.Background()
 	f := &operatorsFixture{pool: pool, token: fmt.Sprintf("orgop%d", time.Now().UnixNano()), ids: map[string]string{}}
 
@@ -197,7 +216,7 @@ func assertSearch(t *testing.T, f *operatorsFixture, search hybridSearch, q stri
 
 // DEV-1170: `emprego -estagio` não traz os itens que casam "estagio" pelo
 // search_vector, venham do FTS ou de qualquer lista semântica, nem no total;
-// sem a exclusão, as listas semânticas seguem trazendo todos eles.
+// sem a exclusão, as listas semânticas seguem trazendo todos os itens.
 func TestSearchHybrid_ExclusionAppliesToSemanticLists(t *testing.T) {
 	f := newOperatorsFixture(t, []operatorItem{
 		{"a-emprego", "Vaga de emprego", 0.1},
@@ -233,7 +252,7 @@ func TestSearchHybrid_PhraseAppliesToSemanticLists(t *testing.T) {
 	f := newOperatorsFixture(t, []operatorItem{
 		{"a-social", "Atendimento de assistente social", 0.1},
 		{"b-plantao", "Plantão do assistente social no CRAS", 0.2},
-		{"c-separado", "Assistente administrativo e atendimento social", 0.3},
+		{"c-separado", "Assistente de escritório e atendimento social", 0.3},
 		{"d-ordem", "Social assistente de atendimento", 0.4},
 		{"e-curso", "Curso de padaria", 0.5},
 	})
@@ -255,9 +274,9 @@ func TestSearchHybrid_PhraseAppliesToSemanticLists(t *testing.T) {
 	}
 }
 
-// A restrição vale antes do LIMIT 50 das listas semânticas: 60 itens excluídos
-// mais próximos do vetor que os permitidos não consomem as 50 vagas, então a
-// recuperação semântica do resto da consulta se mantém.
+// A restrição está na mesma consulta do LIMIT 50 das listas semânticas: 60 itens
+// excluídos mais próximos do vetor que os permitidos não consomem as 50 vagas,
+// então a recuperação semântica do resto da consulta se mantém.
 func TestSearchHybrid_ExclusionDoesNotConsumeSemanticSlots(t *testing.T) {
 	var items []operatorItem
 	for i := 0; i < 60; i++ {

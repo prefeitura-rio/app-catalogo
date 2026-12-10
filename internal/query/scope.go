@@ -192,8 +192,9 @@ func lexWebsearch(searchQuery string) ([]term, bool) {
 // operando: letras, dígitos e marcas, mais `_ . / @ + , ; ? %` e `-` no meio
 // (como em `habite-se`). Um `-` no começo seria um segundo operador (`--termo`).
 // Os caracteres de operador do tsquery (`! & | ( ) < :`), as aspas simples e a
-// barra invertida ficam de fora: eles repartem a palavra em operandos, e uma
-// palavra solta como `a|-b` esconderia uma exclusão da restrição.
+// barra invertida ficam de fora: esses caracteres repartem a palavra em
+// operandos, e uma palavra solta como `a|-b` esconderia uma exclusão da
+// restrição.
 func isPlainWord(word string) bool {
 	if word == "" || word[0] == '-' {
 		return false

@@ -443,8 +443,10 @@ func semanticListWhere(where, q string, idx int) (string, []interface{}, int, er
 // similaridade da lista (DEV-601). Como os vizinhos vêm em ordem de distância,
 // cortar depois do LIMIT dá o mesmo conjunto que cortar antes; name_knn guarda a
 // menor distância mesmo quando o piso esvazia a lista, para a observação de
-// calibração. O where (inclusive a restrição de semanticListWhere) vale antes do
-// LIMIT 50: o item excluído nunca ocupa uma das 50 vagas.
+// calibração. O where (inclusive a restrição de semanticListWhere) está na mesma
+// consulta do LIMIT 50, então o item excluído não ocupa uma das 50 vagas; com o
+// índice HNSW o filtro corre sobre os candidatos que o índice devolve, como os
+// demais filtros da busca, e a lista pode vir com menos de 50 itens.
 func hybridSemanticCTE(name, vectorParam, maxDistParam, where string) string {
 	return fmt.Sprintf(`
 		%[1]s_knn AS (
