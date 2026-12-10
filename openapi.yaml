@@ -116,6 +116,8 @@ paths:
                     items: []
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "500":
           $ref: "#/components/responses/InternalError"
 
@@ -1602,19 +1604,16 @@ components:
             Payload completo original da fonte de dados, sem transformação.
             Schema livre — varia por `source` e `type`.
         valid_from:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
           description: Início da vigência (RFC 3339)
         valid_until:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
           description: Fim da vigência (RFC 3339). Null = sem prazo.
         source_updated_at:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
           description: Última atualização registrada na fonte de dados
         created_at:
           type: string
@@ -1726,9 +1725,8 @@ components:
           type: string
           format: date-time
         last_completed_at:
-          type: string
+          type: ["string", "null"]
           format: date-time
-          nullable: true
           description: Null se a sincronização ainda não terminou ou falhou antes de completar
         items_processed:
           type: integer
@@ -1934,8 +1932,7 @@ components:
           description: Ordem editorial
           example: 1
         autoserviceCategory:
-          type: string
-          nullable: true
+          type: ["string", "null"]
 
     CartaPagedThemes:
       type: object
