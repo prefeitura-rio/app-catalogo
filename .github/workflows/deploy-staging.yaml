@@ -180,8 +180,16 @@ jobs:
           echo "✅ ArgoCD Application updated and refresh triggered"
 
       - name: Wait for ArgoCD sync and blue-green preview
+        id: wait-preview
         if: steps.check-k8s-only.outputs.k8s_only != 'true'
-        timeout-minutes: 10
+        # Até 5 min para o Rollout receber a imagem + o prazo de PREVIEW_WAIT_SECONDS
+        # para o pod do preview: com 10 min o GitHub mataria o passo antes da mensagem
+        # de timeout do laço abaixo.
+        timeout-minutes: 15
+        env:
+          # Quanto tempo o ReplicaSet de preview tem para ter um pod Ready depois que
+          # o Rollout roda a imagem nova
+          PREVIEW_WAIT_SECONDS: "300"
         run: |
           echo "Waiting for ArgoCD to sync and create blue-green preview..."
           echo "Expected image: $IMAGE_NAME:latest@$DIGEST"
@@ -211,30 +219,71 @@ jobs:
             sleep 5
           done
 
-          echo "Waiting for blue-green preview pod to be Running..."
-          for i in {1..60}; do
-            PREVIEW_POD=$(kubectl get pods -n catalogo -l app=catalogo \
-              --field-selector=status.phase=Running \
-              -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
-            if [ -n "$PREVIEW_POD" ]; then
-              echo "Preview pod $PREVIEW_POD is Running"
-              break
+          # Espera um pod Ready do ReplicaSet de preview. O rótulo app=catalogo também
+          # casa os pods do ReplicaSet estável, então o pod do preview se escolhe pelo
+          # hash do pod template do ReplicaSet novo (status.currentPodHash do Rollout,
+          # rótulo rollouts-pod-template-hash dos pods dele).
+          echo "Esperando um pod Ready do ReplicaSet de preview do blue-green..."
+
+          check_preview_pod() {
+            PREVIEW_HASH=$(kubectl get rollout catalogo -n catalogo \
+              -o jsonpath='{.status.currentPodHash}' 2>/dev/null || true)
+            STABLE_HASH=$(kubectl get rollout catalogo -n catalogo \
+              -o jsonpath='{.status.stableRS}' 2>/dev/null || true)
+            if [ -z "$PREVIEW_HASH" ]; then
+              PREVIEW_STATE="o Rollout ainda não tem currentPodHash"
+              return 1
             fi
-            if [ $i -eq 60 ]; then
-              echo "Timeout waiting for preview pod"
-              kubectl get pods -n catalogo -l app=catalogo
+
+            # O currentPodHash só descreve o spec novo depois que o controlador o viu:
+            # o ReplicaSet desse hash tem de rodar a imagem deste push.
+            RS_IMAGE=$(kubectl get replicaset -n catalogo \
+              -l "app=catalogo,rollouts-pod-template-hash=$PREVIEW_HASH" \
+              -o jsonpath='{.items[0].spec.template.spec.containers[0].image}' 2>/dev/null || true)
+            if [[ "$RS_IMAGE" != *"@$DIGEST" ]]; then
+              PREVIEW_STATE="o currentPodHash $PREVIEW_HASH do Rollout ainda não é a revisão nova: o ReplicaSet dele não roda o digest $DIGEST (ReplicaSet estável: ${STABLE_HASH:-nenhum})"
+              return 1
+            fi
+
+            # kubectl port-forward service/catalogo-preview acha o pod pelo seletor do Service
+            SERVICE_HASH=$(kubectl get service catalogo-preview -n catalogo -o json 2>/dev/null \
+              | jq -r '.spec.selector["rollouts-pod-template-hash"] // empty' 2>/dev/null || true)
+            if [ "$SERVICE_HASH" != "$PREVIEW_HASH" ]; then
+              PREVIEW_STATE="o Service catalogo-preview seleciona o hash '${SERVICE_HASH:-nenhum}', não o ReplicaSet de preview $PREVIEW_HASH"
+              return 1
+            fi
+
+            PREVIEW_POD=$(kubectl get pods -n catalogo \
+              -l "app=catalogo,rollouts-pod-template-hash=$PREVIEW_HASH" -o json 2>/dev/null \
+              | jq -r '[.items[]
+                  | select(.metadata.deletionTimestamp == null)
+                  | select(.status.phase == "Running")
+                  | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+                  | .metadata.name][0] // empty' 2>/dev/null || true)
+            if [ -z "$PREVIEW_POD" ]; then
+              PREVIEW_STATE="nenhum pod Ready do ReplicaSet de preview $PREVIEW_HASH ainda"
+              return 1
+            fi
+            return 0
+          }
+
+          PREVIEW_DEADLINE=$((SECONDS + PREVIEW_WAIT_SECONDS))
+          ATTEMPT=0
+          until check_preview_pod; do
+            ATTEMPT=$((ATTEMPT + 1))
+            if [ "$SECONDS" -ge "$PREVIEW_DEADLINE" ]; then
+              echo "❌ Timeout de ${PREVIEW_WAIT_SECONDS}s esperando um pod Ready do ReplicaSet de preview: $PREVIEW_STATE"
+              kubectl get pods -n catalogo -l app=catalogo -L rollouts-pod-template-hash || true
+              kubectl get service catalogo-preview -n catalogo -o wide || true
+              kubectl argo rollouts get rollout catalogo -n catalogo || true
               exit 1
             fi
-            echo "Attempt $i/60: Waiting for preview pod..."
+            echo "Attempt $ATTEMPT: $PREVIEW_STATE, aguardando 3s..."
             sleep 3
           done
+          echo "Preview pod $PREVIEW_POD is Ready (preview ReplicaSet hash: $PREVIEW_HASH, stable ReplicaSet hash: ${STABLE_HASH:-nenhum})"
 
           kubectl argo rollouts get rollout catalogo -n catalogo
-
-          # Aguarda o pod de preview ficar Ready (migrations concluídas + API respondendo)
-          echo "Waiting for preview pod to be Ready (health probes passing)..."
-          kubectl wait pod -n catalogo -l app=catalogo \
-            --for=condition=Ready --timeout=300s || true
 
       # Build pulado, mas o diff toca k8s/ (scripts/deploy-staging-check.sh):
       # a imagem fica a mesma (o override do Argo CD não muda), o Argo CD aplica
@@ -242,6 +291,7 @@ jobs:
       # ReplicaSet de preview e pausa em BlueGreenPause. Sem promover, ele fica
       # preso em Paused e o Service ativo segue no ReplicaSet antigo.
       - name: Wait for ArgoCD sync and blue-green preview (k8s only)
+        id: wait-preview-k8s
         if: steps.check-k8s-only.outputs.k8s_only == 'true' && steps.check-k8s-only.outputs.promote == 'true'
         timeout-minutes: 20
         run: |
@@ -311,6 +361,7 @@ jobs:
           kubectl argo rollouts get rollout catalogo -n catalogo
 
       - name: Set up port forward to preview service
+        id: port-forward
         if: steps.check-k8s-only.outputs.promote == 'true'
         run: |
           kubectl port-forward -n catalogo service/catalogo-preview 8080:80 &
@@ -318,6 +369,12 @@ jobs:
           echo "PORT_FORWARD_PID=$PORT_FORWARD_PID" >> $GITHUB_ENV
 
           for i in {1..60}; do
+            # Sem este teste, um port-forward que morreu (pod do preview sem estar
+            # Running, por exemplo) deixaria o laço fazendo curl numa porta sem processo.
+            if ! kill -0 "$PORT_FORWARD_PID" 2>/dev/null; then
+              echo "❌ O kubectl port-forward encerrou antes de o preview responder (veja o erro dele acima)"
+              exit 1
+            fi
             if curl -sf http://localhost:8080/health > /dev/null 2>&1; then
               echo "Port-forward is ready!"
               break
@@ -332,6 +389,7 @@ jobs:
           done
 
       - name: Health check on preview
+        id: health-check
         if: steps.check-k8s-only.outputs.promote == 'true'
         run: |
           echo "Running health check against preview service..."
@@ -353,6 +411,7 @@ jobs:
         run: kill $PORT_FORWARD_PID 2>/dev/null || true
 
       - name: Promote to active
+        id: promote
         if: steps.check-k8s-only.outputs.promote == 'true' && success()
         run: |
           echo "✅ Health check passed! Promoting to active..."
@@ -362,9 +421,34 @@ jobs:
       - name: Rollback on failure
         if: steps.check-k8s-only.outputs.promote == 'true' && failure()
         run: |
-          echo "❌ Health check failed! Aborting rollout..."
+          echo "❌ Deploy failed! Aborting rollout..."
           kubectl argo rollouts abort catalogo -n catalogo || true
           echo "Rollout aborted. Active service unchanged."
+
+      - name: Determine failure reason
+        if: always() && steps.check-k8s-only.outputs.promote == 'true'
+        env:
+          WAIT_PREVIEW_OUTCOME: ${{ steps.wait-preview.outcome }}
+          WAIT_PREVIEW_K8S_OUTCOME: ${{ steps.wait-preview-k8s.outcome }}
+          PORT_FORWARD_OUTCOME: ${{ steps.port-forward.outcome }}
+          HEALTH_CHECK_OUTCOME: ${{ steps.health-check.outcome }}
+          PROMOTE_OUTCOME: ${{ steps.promote.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          # Diz em qual etapa o deploy falhou: falha antes do health check não pode
+          # sair no resumo nem no aviso do Discord como falha do health check.
+          if [ "$PROMOTE_OUTCOME" = "failure" ]; then
+            FAILURE_REASON="Promoção para ativo falhou (o health check passou)"
+          elif [ "$HEALTH_CHECK_OUTCOME" = "failure" ]; then
+            FAILURE_REASON="Health check falhou"
+          elif [ "$PORT_FORWARD_OUTCOME" = "failure" ]; then
+            FAILURE_REASON="Port-forward para o preview falhou (o health check não rodou)"
+          elif [ "$WAIT_PREVIEW_OUTCOME" = "failure" ] || [ "$WAIT_PREVIEW_K8S_OUTCOME" = "failure" ]; then
+            FAILURE_REASON="A espera do preview falhou: o Argo CD ou o Rollout não chegou à revisão nova, ou o ReplicaSet de preview não teve pod Ready no prazo (o health check não rodou)"
+          else
+            FAILURE_REASON="Deploy interrompido antes do health check do preview, status do job: $JOB_STATUS (o health check não rodou)"
+          fi
+          echo "FAILURE_REASON=$FAILURE_REASON" >> "$GITHUB_ENV"
 
       - name: Create deployment summary
         if: always() && steps.check-k8s-only.outputs.promote == 'true'
@@ -383,7 +467,7 @@ jobs:
             echo "- Blue-green promovido para ativo" >> $GITHUB_STEP_SUMMARY
           else
             echo "### ❌ Deploy falhou" >> $GITHUB_STEP_SUMMARY
-            echo "- Health check falhou" >> $GITHUB_STEP_SUMMARY
+            echo "- $FAILURE_REASON" >> $GITHUB_STEP_SUMMARY
             echo "- Rollout abortado — serviço ativo inalterado" >> $GITHUB_STEP_SUMMARY
           fi
 
@@ -411,7 +495,7 @@ jobs:
             STATUS_EMOJI="❌"
             STATUS_TEXT="Failed"
             COLOR="15158332"
-            DESCRIPTION="Health check falhou. Rollout abortado. Serviço ativo inalterado."
+            DESCRIPTION="${FAILURE_REASON}. Rollout abortado. Serviço ativo inalterado."
           fi
 
           DISCORD_PAYLOAD=$(cat <<EOF
