@@ -1,0 +1,80 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: catalogo
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: demo-reload
+  namespace: catalogo
+data:
+  DEMO: before
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalogo
+  namespace: catalogo
+spec:
+  selector:
+    app: catalogo
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalogo-preview
+  namespace: catalogo
+spec:
+  selector:
+    app: catalogo
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: catalogo
+  namespace: catalogo
+  annotations:
+    configmap.reloader.stakater.com/reload: demo-reload
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: catalogo
+  strategy:
+    blueGreen:
+      activeService: catalogo
+      previewService: catalogo-preview
+      autoPromotionEnabled: false
+      previewReplicaCount: 1
+  template:
+    metadata:
+      labels:
+        app: catalogo
+      annotations:
+        test.example.com/fixture: reload-only
+    spec:
+      containers:
+        - name: catalogo
+          image: docker.io/library/busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
+          command:
+            - sh
+            - -ec
+            - |
+              mkdir -p /www
+              printf 'ok\n' > /www/health
+              printf '%s\n' "$DEMO" > /www/ready
+              exec httpd -f -p 8080 -h /www
+          envFrom:
+            - configMapRef:
+                name: demo-reload
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
