@@ -457,7 +457,7 @@
             }
           },
           {
-            "description": "[mei_opportunity] Segmento do negócio",
+            "description": "[mei_opportunity] Segmento do negócio: o código CNAE da atividade da oportunidade (ex: 8130300; o app-go-api não tem outro campo de segmento). Só restringe oportunidades MEI",
             "name": "segmento",
             "in": "query",
             "schema": {
@@ -1402,7 +1402,7 @@
             }
           },
           {
-            "description": "[mei_opportunity] Segmento do negócio",
+            "description": "[mei_opportunity] Segmento do negócio: o código CNAE da atividade da oportunidade (ex: 8130300; o app-go-api não tem outro campo de segmento). Só restringe oportunidades MEI",
             "name": "segmento",
             "in": "query",
             "schema": {

@@ -855,3 +855,171 @@ func TestSearch_FiltroCanalAtendimento(t *testing.T) {
 		})
 	}
 }
+
+// DEV-1037: segmento só restringe oportunidades MEI e compara com os códigos
+// CNAE da oportunidade (source_data), nunca com as tags.
+func TestBuildFilterClauses_Segmento(t *testing.T) {
+	sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Segmento: "  8130300 "}}, 3)
+	for _, want := range []string{
+		"(ci.type <> 'mei_opportunity' OR (",
+		"ci.source_data->'cnae_ids'",
+		"btrim(cn.code) = $3",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("cláusula sem %q:\n%s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "ci.tags") {
+		t.Errorf("segmento não pode mais comparar com as tags:\n%s", sql)
+	}
+	if fmt.Sprint(args) != fmt.Sprint([]interface{}{"8130300"}) {
+		t.Errorf("args = %v, want [8130300]", args)
+	}
+	if next != 4 {
+		t.Errorf("next = %d, want 4", next)
+	}
+
+	// Vazio e só espaços não acrescentam cláusula.
+	base, baseArgs, baseNext := buildFilterClauses(&models.SearchRequest{}, 1)
+	for _, segmento := range []string{"", "   "} {
+		sql, args, next := buildFilterClauses(&models.SearchRequest{Filters: models.SearchFilters{Segmento: segmento}}, 1)
+		if sql != base || len(args) != len(baseArgs) || next != baseNext {
+			t.Errorf("segmento=%q alterou o WHERE: %q %v", segmento, sql, args)
+		}
+	}
+}
+
+// DEV-1037: o SQL do segmento roda de verdade contra o Postgres: só as
+// oportunidades MEI são restringidas, pelo código CNAE que a fonte informa (a
+// forma de pagamento, que também vai para as tags, não é segmento), dado
+// malformado do upstream não derruba a busca nem casa, e serviços, cursos e vagas
+// nunca são restringidos, mesmo com o código nas tags.
+func TestSearch_FiltroSegmento(t *testing.T) {
+	pool := testCatalogPool(t)
+	itemRepo := NewCatalogItemRepository(pool)
+	searchRepo := NewSearchRepository(pool)
+	ctx := context.Background()
+
+	token := fmt.Sprintf("orgsegmento%d", time.Now().UnixNano())
+	mk := func(ext string, typ models.ItemType, src models.ItemSource, sourceData string, tags ...string) *models.CatalogItem {
+		return &models.CatalogItem{
+			ExternalID:     token + "-" + ext,
+			Source:         src,
+			Type:           typ,
+			Title:          "Item " + ext + " " + token,
+			Organization:   token,
+			Status:         models.StatusActive,
+			Tags:           tags,
+			Bairros:        []string{},
+			TargetAudience: json.RawMessage(`{}`),
+			SourceData:     json.RawMessage(sourceData),
+		}
+	}
+	items := []*models.CatalogItem{
+		// As tags de uma oportunidade MEI são os CNAE e a forma de pagamento (mapMEI).
+		mk("mei-jardim", models.TypeMEIOpportunity, models.SourceMEI,
+			`{"cnae_ids":["8130300","8121400"],"forma_pagamento":"PIX"}`, "8130300", "8121400", "PIX"),
+		mk("mei-limpeza", models.TypeMEIOpportunity, models.SourceMEI,
+			`{"cnae_ids":["8121400"],"forma_pagamento":"DINHEIRO"}`, "8121400", "DINHEIRO"),
+		// Dado malformado ou ausente do upstream não derruba a busca nem casa.
+		mk("mei-sem-cnae", models.TypeMEIOpportunity, models.SourceMEI, `{"cnae_ids":null}`),
+		mk("mei-cnae-vazio", models.TypeMEIOpportunity, models.SourceMEI, `{"cnae_ids":[]}`),
+		mk("mei-cnae-nao-lista", models.TypeMEIOpportunity, models.SourceMEI, `{"cnae_ids":"8130300"}`),
+		mk("mei-cnae-malformado", models.TypeMEIOpportunity, models.SourceMEI, `{"cnae_ids":[null,"","  ",{"a":1}]}`),
+		mk("mei-sem-source-data", models.TypeMEIOpportunity, models.SourceMEI, `{}`),
+		// O código nas tags dos outros tipos nunca os restringe.
+		mk("servico-1", models.TypeService, models.SourceSalesForce, `{}`, "8130300", "PIX"),
+		mk("servico-2", models.TypeService, models.SourceSalesForce, `{}`),
+		mk("curso-1", models.TypeCourse, models.SourceCourses, `{}`, "8130300"),
+		mk("curso-2", models.TypeCourse, models.SourceCourses, `{}`),
+		mk("vaga-1", models.TypeJob, models.SourceJobs, `{}`, "PIX"),
+		mk("vaga-2", models.TypeJob, models.SourceJobs, `{}`),
+	}
+	exts := make([]string, len(items))
+	for i, it := range items {
+		exts[i] = it.ExternalID
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`DELETE FROM catalog_items WHERE external_id = ANY($1::text[])`, exts)
+	})
+	if _, err := itemRepo.UpsertBatch(ctx, items); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+
+	mei := []models.ItemType{models.TypeMEIOpportunity}
+	service := []models.ItemType{models.TypeService}
+	course := []models.ItemType{models.TypeCourse}
+	job := []models.ItemType{models.TypeJob}
+	allMEI := []string{
+		"mei-cnae-malformado", "mei-cnae-nao-lista", "mei-cnae-vazio", "mei-jardim", "mei-limpeza",
+		"mei-sem-cnae", "mei-sem-source-data",
+	}
+	cases := []struct {
+		name     string
+		types    []models.ItemType
+		segmento string
+		want     []string
+	}{
+		{"código CNAE de uma oportunidade", mei, "8130300", []string{"mei-jardim"}},
+		{"código CNAE de duas oportunidades", mei, "8121400", []string{"mei-jardim", "mei-limpeza"}},
+		{"espaços nas pontas", mei, "  8130300 ", []string{"mei-jardim"}},
+		{"forma de pagamento não é segmento", mei, "PIX", nil},
+		{"forma de pagamento em minúsculas não é segmento", mei, "dinheiro", nil},
+		{"código inexistente", mei, "9999999", nil},
+		{"valor inexistente", mei, "VALOR-INEXISTENTE-XYZ", nil},
+		{"código parcial não casa", mei, "81303", nil},
+		{"só espaços não filtra", mei, "   ", allMEI},
+		{"serviço não é restringido pelo código nas tags", service, "8130300", []string{"servico-1", "servico-2"}},
+		{"serviço não é restringido por valor inexistente", service, "VALOR-INEXISTENTE-XYZ", []string{"servico-1", "servico-2"}},
+		{"curso não é restringido pelo código nas tags", course, "8130300", []string{"curso-1", "curso-2"}},
+		{"curso não é restringido por valor inexistente", course, "VALOR-INEXISTENTE-XYZ", []string{"curso-1", "curso-2"}},
+		{"vaga não é restringida pela forma de pagamento nas tags", job, "PIX", []string{"vaga-1", "vaga-2"}},
+		{"vaga não é restringida por valor inexistente", job, "VALOR-INEXISTENTE-XYZ", []string{"vaga-1", "vaga-2"}},
+		{"sem types, só as oportunidades MEI são restringidas", nil, "8130300",
+			[]string{"curso-1", "curso-2", "mei-jardim", "servico-1", "servico-2", "vaga-1", "vaga-2"}},
+		{"sem types, valor inexistente tira só as oportunidades MEI", nil, "VALOR-INEXISTENTE-XYZ",
+			[]string{"curso-1", "curso-2", "servico-1", "servico-2", "vaga-1", "vaga-2"}},
+	}
+	// /api/public/search usa a busca híbrida, que repete o WHERE nas CTEs fts e sem.
+	queryVec := testVectorLiteral(1, 0)
+	searchers := map[string]func(req *models.SearchRequest) ([]*SearchResult, int, error){
+		"fts": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.Search(ctx, req)
+		},
+		"híbrida": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybrid(ctx, req, queryVec)
+		},
+		"hyde": func(req *models.SearchRequest) ([]*SearchResult, int, error) {
+			return searchRepo.SearchHybridWithHyDE(ctx, req, queryVec, queryVec)
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for name, search := range searchers {
+				// A híbrida precisa de texto de busca; a FTS roda também sem ele.
+				qs := []string{token}
+				if name == "fts" {
+					qs = []string{"", token}
+				}
+				for _, q := range qs {
+					results, total, err := search(&models.SearchRequest{
+						Q: q, Types: tc.types, Filters: models.SearchFilters{Orgao: token, Segmento: tc.segmento},
+						Page: 1, PerPage: 50,
+					})
+					if err != nil {
+						t.Fatalf("%s (q=%q): %v", name, q, err)
+					}
+					var got []string
+					for _, r := range results {
+						got = append(got, strings.TrimPrefix(r.Item.ExternalID, token+"-"))
+					}
+					sort.Strings(got)
+					if fmt.Sprint(got) != fmt.Sprint(tc.want) || total != len(tc.want) {
+						t.Fatalf("%s (q=%q): got %v (total %d), want %v", name, q, got, total, tc.want)
+					}
+				}
+			}
+		})
+	}
+}

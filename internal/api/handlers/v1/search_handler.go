@@ -48,7 +48,7 @@ func NewSearchHandler(searchSvc *services.SearchService, citizenSvc *services.Ci
 // @Param        faixa_salarial     query  string    false  "[job] Faixa salarial em salários mínimos (R$ 1.621): ate-2sm, 2-4sm, acima-4sm; outro valor → 400"
 // @Param        canal_atendimento  query  string    false  "[service] Canal de atendimento habilitado do serviço: tipo (presencial, digital) ou subtipo do canal digital (telefone, whatsapp, e-mail, site), sem diferenciar maiúsculas e acentos; hibrido não é canal (use modalidade). Só restringe serviços"
 // @Param        tema               query  string    false  "[service] Tema da Carta de Serviços: slug (saude, educacao, imoveis; o de /api/public/themes) ou nome do tema, sem diferenciar maiúsculas e acentos. Só restringe serviços"
-// @Param        segmento           query  string    false  "[mei_opportunity] Segmento do negócio"
+// @Param        segmento           query  string    false  "[mei_opportunity] Segmento do negócio: o código CNAE da atividade da oportunidade (ex: 8130300; o app-go-api não tem outro campo de segmento). Só restringe oportunidades MEI"
 // @Success      200                {object}  models.SearchResponse
 // @Failure      400                {object}  map[string]string
 // @Failure      500                {object}  map[string]string

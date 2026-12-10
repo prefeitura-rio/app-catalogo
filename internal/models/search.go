@@ -69,7 +69,8 @@ type SearchFilters struct {
 	CanalAtendimento string `json:"canal_atendimento"`
 	Tema             string `json:"tema"`
 
-	// MEI
+	// MEI. Segmento é o código CNAE da oportunidade (o app-go-api não tem outro
+	// campo de segmento) e só restringe oportunidades MEI (DEV-1037).
 	Segmento string `json:"segmento"`
 }
 
